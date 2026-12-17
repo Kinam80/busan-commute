@@ -40,13 +40,28 @@ npm run build      # dist/
 
 ## 구조
 
-- `src/lib/api.ts` — `/api/transit/{commute,bus/arrivals,bus/stops,subway/next,health}` 클라이언트
-  (commute 미구현 시 개별 엔드포인트로 대체, 응답 키 별칭 관대하게 정규화)
-- `src/lib/normalize.ts` — 응답 정규화 (없는 값은 null)
-- `src/lib/routes.ts` — 기본 루트·localStorage 저장·검증
+- `src/lib/api.ts` — `/api/transit/{commute,bus/arrivals,bus/stops,subway/next,health}` 클라이언트.
+  `office-server-v2` `routers/transit.py` 계약 그대로의 질의 이름(`bus_stop_id`, `bus_line`, `bus_line_id`,
+  `walk_min`, `board_station`, `board_direction`, `dest_station` / `bstopid`, `arsno`, `lineid`, `route_no` /
+  `scode`, `direction`)을 사용합니다. `/commute` 응답에는 도착 목록이 없어 `arrivals`·`subway/next` 로 보강하고,
+  `/commute` 이 아직 없으면(404) 개별 엔드포인트로 대체합니다. 응답 키 별칭도 관대하게 정규화합니다.
+- `src/lib/normalize.ts` — 응답 정규화 (없는 값은 null): `arrive_at`, `total_min`, `legs[]`, `low_plate1`, `car_no1`,
+  `minutes_left`, `toward` 등 실제 백엔드 필드와 호환 별칭을 모두 읽습니다.
+- `src/lib/routes.ts` — 기본 루트·localStorage 저장·검증 (기본 중앙역 scode `112`)
 - `src/lib/notify.ts` — Notification API + Web Audio 비프
 - `src/lib/useCommute.ts` — 20초 자동 새로고침 훅
 - `src/components/*` — HeroCard, TransitCards, StatusBanner, RouteSheet, AdSlot, RouteTabs, Toggle
 - `scripts/gen_icons.py` — PWA 아이콘·og:image 생성
+- `scripts/verify_live.py` — 390×844 라이브 검증(Playwright) + 스크린샷
 
-배포: `main` 에 푸시하면 GitHub Actions(`.github/workflows/deploy.yml`)가 테스트·빌드 후 GitHub Pages 로 배포합니다.
+## 배포
+
+GitHub Pages 는 `gh-pages` 브랜치(루트)를 소스로 씁니다. `main` 을 고친 뒤:
+
+```bash
+bash scripts/deploy-gh-pages.sh   # tsc + vitest + build 후 gh-pages 브랜치로 push
+```
+
+GitHub Actions 워크플로 파일은 `.github/workflows/deploy.yml` 대신 `docs/github-actions-deploy.yml` 에 보관해 두었습니다
+(현재 Pickle GitHub 연결에는 workflow 파일 푸시 권한이 없어 gh-pages 방식으로 배포합니다).
+워크플로 권한이 있는 계정에서 그 파일을 `.github/workflows/deploy.yml` 로 복사하면 Actions 자동 배포로 바꿀 수 있습니다.

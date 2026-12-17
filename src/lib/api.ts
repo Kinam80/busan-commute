@@ -21,7 +21,6 @@ import {
   normalizePlan,
   normalizeStops,
   normalizeSubwayTrains,
-  toText,
 } from './normalize'
 import { lineMatches } from './time'
 
@@ -45,7 +44,8 @@ function buildUrl(path: string, params?: Params): string {
 function classifyHttpError(status: number, body: unknown, rawText: string): TransitApiError {
   const text = rawText.toLowerCase()
   const serverErr = detectServerError(body)
-  const detail = serverErr?.message ?? (body && typeof body === 'object' ? toText((body as Record<string, unknown>).detail) : null)
+  const rawDetail = body && typeof body === 'object' ? (body as Record<string, unknown>).detail : null
+  const detail = serverErr?.message ?? (typeof rawDetail === 'string' ? rawDetail : null)
 
   if (
     serverErr?.code === 'missing_api_key' ||
@@ -58,6 +58,10 @@ function classifyHttpError(status: number, body: unknown, rawText: string): Tran
       status,
       detail ?? 'missing_api_key',
     )
+  }
+  // 백엔드가 구체적인 오류 코드를 JSON 으로 준 경우(bus_not_found, direction_not_found, no_more_trains …)
+  if (serverErr && serverErr.code !== 'error') {
+    return new TransitApiError('unavailable', serverErr.message ?? '실시간 정보를 불러올 수 없습니다.', status, serverErr.code)
   }
   if (status === 404) {
     return new TransitApiError('not_found', '실시간 교통 API 주소를 찾을 수 없습니다. (404)', status, detail)
@@ -118,22 +122,32 @@ async function requestJson(path: string, params?: Params, signal?: AbortSignal):
   return body
 }
 
-/** `/api/transit/commute` 에 넘길 질의 값. 백엔드가 쓰는 이름이 조금 달라도 받도록 별칭을 함께 보낸다. */
+/**
+ * 화면용 방면 표시("양산·노포 방면")에서 백엔드 `direction` 인자(종착역명)를 뽑는다.
+ * 백엔드 resolve_direction 은 '노포', '양산', 역코드, up/down 만 받는다.
+ */
+export function directionParam(route: CommuteRoute): string {
+  const raw = route.direction.trim()
+  if (!raw) return ''
+  for (const name of ['노포', '양산']) {
+    if (raw.includes(name)) return name
+  }
+  return raw.replace(/방면/g, '').replace(/[·,/]/g, ' ').trim().split(/\s+/)[0] ?? ''
+}
+
+/**
+ * `/api/transit/commute` 질의 값 — office-server-v2 `routers/transit.py` 계약 그대로.
+ * (bus_stop_id, bus_line, bus_line_id, walk_min, board_station, board_direction, dest_station)
+ */
 export function commuteParams(route: CommuteRoute): Params {
   return {
-    bstopid: route.busStopId,
-    arsno: route.arsNo,
-    lineid: route.lineId,
-    lineno: route.busNo,
-    bus_no: route.busNo,
-    line_no: route.busNo,
-    walk_minutes: route.walkMinutes,
-    transfer_stop: route.transferStopName,
-    scode: route.scode,
-    station: route.subwayStationName,
-    direction: route.direction,
-    destination: route.destination,
-    dest: route.destination,
+    bus_stop_id: route.busStopId,
+    bus_line: route.busNo,
+    bus_line_id: route.lineId,
+    walk_min: route.walkMinutes,
+    board_station: route.scode || route.subwayStationName,
+    board_direction: directionParam(route),
+    dest_station: route.destination,
   }
 }
 
@@ -142,18 +156,17 @@ export function arrivalsParams(route: CommuteRoute): Params {
     bstopid: route.busStopId,
     arsno: route.arsNo,
     lineid: route.lineId,
-    lineno: route.busNo,
-    bus_no: route.busNo,
-    line_no: route.busNo,
+    route_no: route.busNo,
+    limit: 60,
   }
 }
 
 export function subwayParams(route: CommuteRoute): Params {
   return {
-    scode: route.scode,
-    station: route.subwayStationName,
-    direction: route.direction,
-    line: route.subwayLine,
+    scode: route.scode || undefined,
+    name: route.scode ? undefined : route.subwayStationName.replace(/역$/, '') || undefined,
+    direction: directionParam(route) || undefined,
+    count: 3,
   }
 }
 

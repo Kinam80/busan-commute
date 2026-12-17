@@ -25,6 +25,7 @@ describe('기본 루트', () => {
     expect(DEFAULT_ROUTE.destination).toBe('양산')
     expect(DEFAULT_ROUTE.busStopId).toBe('170990201')
     expect(DEFAULT_ROUTE.arsNo).toBe('04073')
+    expect(DEFAULT_ROUTE.scode).toBe('112') // 부산 1호선 중앙역 역코드
   })
 })
 

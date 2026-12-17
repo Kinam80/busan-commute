@@ -21,7 +21,7 @@ export const DEFAULT_ROUTE: CommuteRoute = {
   walkMinutes: 3,
   subwayStationName: '중앙역',
   subwayLine: '1호선',
-  scode: '113',
+  scode: '112',
   direction: '양산·노포 방면',
   destination: '양산',
 }
@@ -70,7 +70,7 @@ export function sanitizeRoute(input: unknown): CommuteRoute | null {
     busNo,
     lineId: text(r.lineId),
     transferStopName: text(r.transferStopName),
-    walkMinutes: Number.isFinite(walkNum) && walkNum >= 0 ? Math.min(120, Math.round(walkNum)) : 0,
+    walkMinutes: Number.isFinite(walkNum) && walkNum >= 0 ? Math.min(30, Math.round(walkNum)) : 0,
     subwayStationName,
     subwayLine: text(r.subwayLine, '1호선') || '1호선',
     scode: text(r.scode),
@@ -87,6 +87,7 @@ export function validateRouteDraft(route: CommuteRoute): string[] {
   if (!route.subwayStationName.trim()) errors.push('환승 지하철역을 입력해 주세요.')
   if (!route.destination.trim()) errors.push('최종 도착지를 입력해 주세요.')
   if (!Number.isFinite(route.walkMinutes) || route.walkMinutes < 0) errors.push('도보 시간은 0 이상의 숫자여야 합니다.')
+  if (route.walkMinutes > 30) errors.push('도보 시간은 30분 이하여야 합니다.')
   return errors
 }
 

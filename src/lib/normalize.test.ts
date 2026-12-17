@@ -158,20 +158,122 @@ describe('normalize: 정류장 검색·health·오류 감지', () => {
     ])
   })
 
-  it('health 응답에서 API 키 설정 여부를 읽는다', () => {
+  it('health 응답에서 API 키 설정 여부를 읽는다 (중첩 api_key.configured 포함)', () => {
     expect(normalizeHealth({ api_key_configured: false, status: 'degraded' })).toEqual({
       apiKeyConfigured: false,
       status: 'degraded',
     })
     expect(normalizeHealth({ apiKeySet: true }).apiKeyConfigured).toBe(true)
     expect(normalizeHealth({}).apiKeyConfigured).toBeNull()
+    // office-server-v2 /api/transit/health 실제 모양
+    expect(normalizeHealth({ status: 'missing_api_key', api_key: { configured: false } })).toEqual({
+      apiKeyConfigured: false,
+      status: 'missing_api_key',
+    })
+    expect(normalizeHealth({ status: 'ok', api_key: { configured: true } }).apiKeyConfigured).toBe(true)
+  })
+
+  it('health 정상 응답의 status:missing_api_key 는 오류로 취급하지 않는다', () => {
+    expect(detectServerError({ status: 'missing_api_key', api_key: { configured: false } })).toBeNull()
   })
 
   it('missing_api_key 오류를 알아본다', () => {
     expect(detectServerError({ error: 'missing_api_key', message: 'DATA_GO_KR_API_KEY is not configured' })?.code).toBe(
       'missing_api_key',
     )
-    expect(detectServerError({ detail: 'missing_api_key' })?.code).toBe('missing_api_key')
+    expect(detectServerError({ ok: false, detail: 'missing_api_key' })?.code).toBe('missing_api_key')
     expect(detectServerError({ ok: true, status: 'ok', arrivals: [] })).toBeNull()
+    // TransitError.as_dict() 모양
+    expect(detectServerError({ ok: false, error: 'bus_not_found', message: '없음' })).toEqual({
+      code: 'bus_not_found',
+      message: '없음',
+    })
+    expect(detectServerError({ ok: true, count: 0, arrivals: [] })).toBeNull()
+  })
+})
+
+describe('normalize: office-server-v2 /api/transit 실제 응답 모양', () => {
+  it('버스 도착 — route_no · low_plate1 · car_no1', () => {
+    const list = normalizeBusArrivals({
+      ok: true,
+      arrivals: [
+        {
+          route_no: '88-1A',
+          lineid: '5200088100',
+          min1: 8,
+          station1: 7,
+          car_no1: '4313',
+          low_plate1: false,
+          min2: 18,
+          station2: 12,
+          car_no2: '4301',
+          low_plate2: true,
+          buses: [
+            { car_no: '4313', minutes: 8, stops_left: 7, low_plate: false },
+            { car_no: '4301', minutes: 18, stops_left: 12, low_plate: true },
+          ],
+        },
+      ],
+    })
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      lineNo: '88-1A',
+      min1: 8,
+      station1: 7,
+      carNo1: '4313',
+      lowFloor1: false,
+      min2: 18,
+      station2: 12,
+      carNo2: '4301',
+      lowFloor2: true,
+    })
+  })
+
+  it('다음 열차 — at(ISO) · minutes_left · toward', () => {
+    const trains = normalizeSubwayTrains({
+      ok: true,
+      station: { scode: '112', name: '중앙', line: '1호선' },
+      direction: { label: '노포 방면', toward: '노포' },
+      trains: [
+        { train_no: 'T2', arrival: '08:13', at: '2026-12-18T08:13:00+09:00', in_seconds: 660, minutes_left: 11, line: '1호선', toward: '노포' },
+        { train_no: 'T1', arrival: '08:05', at: '2026-12-18T08:05:00+09:00', in_seconds: 180, minutes_left: 3, line: '1호선', toward: '노포' },
+      ],
+    })
+    expect(trains[0]).toMatchObject({ time: '08:05', minutesUntil: 3, destination: '노포' })
+    expect(trains[1]).toMatchObject({ time: '08:13', minutesUntil: 11, destination: '노포' })
+  })
+
+  it('commute — arrive_at · total_min · legs 배열에서 구간별 시간을 읽는다', () => {
+    const plan = normalizePlan({
+      ok: true,
+      now: '2026-12-18T08:02:00+09:00',
+      bus_available: true,
+      arrive_at: '2026-12-18T08:42:00+09:00',
+      total_min: 40.0,
+      legs: [
+        { kind: 'bus', board_at: '2026-12-18T08:05:00+09:00', wait_min: 3, ride_min: 14.3 },
+        { kind: 'walk', minutes: 3.0 },
+        { kind: 'subway', board_at: '2026-12-18T08:22:00+09:00', ride_min: 12.0 },
+        { kind: 'transfer', minutes: 5.5 },
+        { kind: 'subway', board_at: '2026-12-18T08:40:00+09:00', ride_min: 20.0 },
+      ],
+      summary: '08:02 출발 → 08:42 도착 (약 40분)',
+      warnings: [],
+    })
+    expect(plan.arriveAt).toBe('08:42')
+    expect(plan.totalMinutes).toBe(40)
+    expect(plan.busRideMinutes).toBe(14.3)
+    expect(plan.transferWalkMinutes).toBe(3)
+    expect(plan.subwayRideMinutes).toBe(32)
+    expect(plan.busBoardAt).toBe('08:05')
+    expect(plan.subwayBoardAt).toBe('08:22')
+  })
+
+  it('정류장 검색 — bstopid · arsno · name', () => {
+    const stops = normalizeStops({
+      ok: true,
+      stops: [{ bstopid: '170990201', arsno: '04073', name: '영도구청', type: '일반', lat: 35.09, lon: 129.06 }],
+    })
+    expect(stops).toEqual([{ id: '170990201', name: '영도구청', arsNo: '04073' }])
   })
 })

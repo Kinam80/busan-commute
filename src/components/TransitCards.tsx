@@ -10,7 +10,15 @@ interface SectionProps {
 export function BusCard({ route, data }: SectionProps) {
   const arrivals = data?.bus.arrivals ?? []
   const first = arrivals[0] ?? null
-  const second = arrivals[1] ?? null
+  // 백엔드는 한 노선 항목에 첫 차(min1)와 다음 차(min2)를 함께 준다.
+  // 그 값이 없고 다른 노선 항목이 더 있으면 그 항목의 첫 차를 다음 차로 보여 준다.
+  const second = first
+    ? first.min2 !== null
+      ? { min: first.min2, station: first.station2, lowFloor: first.lowFloor2, carNo: first.carNo2 }
+      : arrivals[1]
+        ? { min: arrivals[1].min1, station: arrivals[1].station1, lowFloor: arrivals[1].lowFloor1, carNo: arrivals[1].carNo1 }
+        : null
+    : null
 
   return (
     <section className="card" aria-label="버스 도착 정보">
@@ -46,10 +54,10 @@ export function BusCard({ route, data }: SectionProps) {
           </div>
           {second && (
             <div className="arrival arrival--second">
-              <span className="arrival__min-sm">{minutesText(second.min2)}</span>
-              <span className="arrival__station-sm">{stationsText(second.station2)}</span>
-              {second.lowFloor2 && <span className="tag tag--low">저상</span>}
-              {second.carNo2 && <span className="tag">{second.carNo2}호</span>}
+              <span className="arrival__min-sm">{minutesText(second.min)}</span>
+              <span className="arrival__station-sm">{stationsText(second.station)}</span>
+              {second.lowFloor && <span className="tag tag--low">저상</span>}
+              {second.carNo && <span className="tag">{second.carNo}호</span>}
             </div>
           )}
         </div>

@@ -84,17 +84,41 @@ function normalizeArrival(item: unknown): BusArrival | null {
   // 첫 차/두 번째 차 정보가 중첩 객체로 오는 경우도 지원
   const first = asDict(pick(item, 'first', 'next', 'arrival1'))
   const second = asDict(pick(item, 'second', 'following', 'arrival2'))
+  // 백엔드(`_arrival_from_row`)는 `buses: [{car_no, minutes, stops_left, low_plate, seat}]` 도 함께 준다.
+  const buses = Array.isArray(item.buses) ? item.buses : []
+  const bus1 = asDict(buses[0])
+  const bus2 = asDict(buses[1])
 
   const out: BusArrival = {
     lineNo: lineNo || '버스',
-    min1: min1 ?? toNumber(pick(first, 'min', 'minutes', 'eta')),
-    station1: station1 ?? toNumber(pick(first, 'station', 'stations', 'remaining_stops')),
-    min2: min2 ?? toNumber(pick(second, 'min', 'minutes', 'eta')),
-    station2: station2 ?? toNumber(pick(second, 'station', 'stations', 'remaining_stops')),
-    lowFloor1: toBool(pick(item, 'lowplate1', 'lowFloor1', 'low_floor_1') ?? pick(first, 'lowFloor', 'low_floor')),
-    lowFloor2: toBool(pick(item, 'lowplate2', 'lowFloor2', 'low_floor_2') ?? pick(second, 'lowFloor', 'low_floor')),
-    carNo1: toText(pick(item, 'carno1', 'carNo1', 'vehicle1', 'vehicle_no_1') ?? pick(first, 'carNo', 'vehicle')),
-    carNo2: toText(pick(item, 'carno2', 'carNo2', 'vehicle2', 'vehicle_no_2') ?? pick(second, 'carNo', 'vehicle')),
+    min1: min1 ?? toNumber(pick(first, 'min', 'minutes', 'eta')) ?? toNumber(pick(bus1, 'minutes')),
+    station1:
+      station1 ??
+      toNumber(pick(first, 'station', 'stations', 'remaining_stops')) ??
+      toNumber(pick(bus1, 'stops_left', 'station')),
+    min2: min2 ?? toNumber(pick(second, 'min', 'minutes', 'eta')) ?? toNumber(pick(bus2, 'minutes')),
+    station2:
+      station2 ??
+      toNumber(pick(second, 'station', 'stations', 'remaining_stops')) ??
+      toNumber(pick(bus2, 'stops_left', 'station')),
+    lowFloor1: toBool(
+      pick(item, 'low_plate1', 'lowplate1', 'lowPlate1', 'lowFloor1', 'low_floor_1') ??
+        pick(first, 'lowFloor', 'low_plate', 'low_floor') ??
+        pick(bus1, 'low_plate'),
+    ),
+    lowFloor2: toBool(
+      pick(item, 'low_plate2', 'lowplate2', 'lowPlate2', 'lowFloor2', 'low_floor_2') ??
+        pick(second, 'lowFloor', 'low_plate', 'low_floor') ??
+        pick(bus2, 'low_plate'),
+    ),
+    carNo1:
+      toText(pick(item, 'car_no1', 'carno1', 'carNo1', 'vehicle1', 'vehicle_no_1')) ??
+      toText(pick(first, 'carNo', 'vehicle')) ??
+      toText(pick(bus1, 'car_no')),
+    carNo2:
+      toText(pick(item, 'car_no2', 'carno2', 'carNo2', 'vehicle2', 'vehicle_no_2')) ??
+      toText(pick(second, 'carNo', 'vehicle')) ??
+      toText(pick(bus2, 'car_no')),
   }
 
   // 남은 분 정보가 하나도 없으면 쓸모없는 항목으로 본다.
@@ -125,12 +149,21 @@ export function normalizeBusArrivals(raw: unknown): BusArrival[] {
 
 function normalizeTrain(item: unknown): TrainArrival | null {
   if (!isDict(item)) return null
-  const time = clockOrRaw(pick(item, 'time', 'arrival_time', 'arrivalTime', 'departure_time', 'departureTime', 'dep_time', 'depTime', 'train_time', 'eta_time'))
-  const minutesUntil = toNumber(
-    pick(item, 'minutesUntil', 'minutes_until', 'remaining_minutes', 'remainingMinutes', 'minutes', 'min', 'in_minutes', 'eta_minutes', 'minutes_away', 'remaining'),
+  // 백엔드는 `at`(ISO 8601) · `minutes_left` · `toward`(종착역명) 을 준다.
+  const time = clockOrRaw(
+    pick(item, 'at', 'time', 'arrival_time', 'arrivalTime', 'departure_time', 'departureTime', 'dep_time', 'depTime', 'train_time', 'eta_time', 'arrival'),
   )
-  const destination = toText(pick(item, 'destination', 'dest', 'headsign', 'end_station', 'arrival_place', 'arrive_place', 'bound_for', 'express_dest'))
-  const direction = toText(pick(item, 'direction', 'dir', 'updown', 'way', 'line_name'))
+  const minutesUntil =
+    toNumber(
+      pick(item, 'minutes_left', 'minutesUntil', 'minutes_until', 'remaining_minutes', 'remainingMinutes', 'minutes', 'min', 'in_minutes', 'eta_minutes', 'minutes_away', 'remaining'),
+    ) ?? (() => {
+      const secs = toNumber(pick(item, 'in_seconds'))
+      return secs === null ? null : Math.max(0, Math.floor(secs / 60))
+    })()
+  const destination = toText(
+    pick(item, 'toward', 'destination', 'dest', 'headsign', 'end_station', 'arrival_place', 'arrive_place', 'bound_for', 'express_dest'),
+  )
+  const direction = toText(pick(item, 'direction', 'dir', 'updown', 'way', 'line_name', 'line'))
   if (!time && minutesUntil === null) return null
   return { time: time ?? '', minutesUntil, destination, direction }
 }
@@ -185,16 +218,37 @@ export function normalizePlan(raw: unknown): CommutePlan {
   const feasibleRaw = pick(src, 'feasible', 'can_catch', 'catchable', 'available')
   const feasible = typeof feasibleRaw === 'boolean' ? feasibleRaw : null
 
+  // 백엔드(`plan_commute`)는 legs 배열에 구간별 값을 담아 준다:
+  // [{kind:'bus', ride_min, board_at, ...}, {kind:'walk', minutes}, {kind:'subway', ride_min, board_at}, {kind:'transfer'}, {kind:'subway', ...}]
+  const legs = Array.isArray(src.legs) ? src.legs.map(asDict) : Array.isArray(root.legs) ? root.legs.map(asDict) : []
+  const legBus = legs.find((l) => pick(l, 'kind', 'type') === 'bus')
+  const legWalk = legs.find((l) => pick(l, 'kind', 'type') === 'walk')
+  const subwayLegs = legs.filter((l) => pick(l, 'kind', 'type') === 'subway')
+  const subwayRideSum = subwayLegs.reduce<number | null>((acc, l) => {
+    const v = toNumber(pick(l, 'ride_min', 'ride_minutes', 'minutes'))
+    if (v === null) return acc
+    return (acc ?? 0) + v
+  }, null)
+  const legBusRide = toNumber(pick(legBus, 'ride_min', 'ride_minutes', 'minutes'))
+  const legBusBoard = clockOrRaw(pick(legBus, 'board_at', 'board_time', 'depart_at'))
+  const legWalkMin = toNumber(pick(legWalk, 'minutes', 'walk_minutes', 'min'))
+  const legSubwayBoard = clockOrRaw(pick(subwayLegs[0], 'board_at', 'board_time', 'depart_at'))
+
   return {
     arriveAt: arrive,
-    totalMinutes: toNumber(pick(src, 'totalMinutes', 'total_minutes', 'total_duration_minutes', 'total_duration', 'total_min', 'duration_minutes', 'total_time_minutes')),
-    busRideMinutes: toNumber(pick(src, 'busRideMinutes', 'bus_ride_minutes', 'bus_minutes', 'bus_duration_minutes', 'bus_travel_minutes', 'bus_time_minutes')),
-    transferWalkMinutes: walkFromPlanObj,
-    subwayRideMinutes: toNumber(
-      pick(src, 'subwayRideMinutes', 'subway_ride_minutes', 'subway_minutes', 'subway_duration_minutes', 'subway_travel_minutes', 'train_ride_minutes', 'train_minutes', 'subway_time_minutes'),
+    totalMinutes: toNumber(
+      pick(src, 'totalMinutes', 'total_minutes', 'total_duration_minutes', 'total_duration', 'total_min', 'duration_minutes', 'total_time_minutes'),
     ),
-    busBoardAt: boardBus,
-    subwayBoardAt: boardSubway,
+    busRideMinutes:
+      toNumber(pick(src, 'busRideMinutes', 'bus_ride_minutes', 'bus_minutes', 'bus_duration_minutes', 'bus_travel_minutes', 'bus_time_minutes')) ??
+      legBusRide,
+    transferWalkMinutes: walkFromPlanObj ?? legWalkMin,
+    subwayRideMinutes:
+      toNumber(
+        pick(src, 'subwayRideMinutes', 'subway_ride_minutes', 'subway_minutes', 'subway_duration_minutes', 'subway_travel_minutes', 'train_ride_minutes', 'train_minutes', 'subway_time_minutes'),
+      ) ?? subwayRideSum,
+    busBoardAt: boardBus ?? legBusBoard,
+    subwayBoardAt: boardSubway ?? legSubwayBoard,
     feasible,
   }
 }
@@ -212,8 +266,11 @@ export function normalizeCommute(raw: unknown, now: Date = new Date()): CommuteD
       arrivals: normalizeBusArrivals(raw),
     },
     subway: {
-      stationName: toText(pick(asDict(pick(root, 'subway')), 'station_name', 'stationName', 'station', 'name')),
-      direction: toText(pick(asDict(pick(root, 'subway')), 'direction', 'dir', '방면')),
+      stationName: toText(
+        pick(asDict(pick(root, 'subway')), 'station_name', 'stationName', 'station', 'name') ??
+          pick(asDict(pick(root, 'station')), 'name', 'station_name'),
+      ),
+      direction: toText(pick(asDict(pick(root, 'subway')), 'direction', 'dir', '방면') ?? pick(asDict(pick(root, 'direction')), 'label', 'toward')),
       trains: normalizeSubwayTrains(raw),
     },
     plan: normalizePlan(raw),
@@ -223,6 +280,7 @@ export function normalizeCommute(raw: unknown, now: Date = new Date()): CommuteD
 /** `/api/transit/health` → API 키 설정 여부 등 */
 export function normalizeHealth(raw: unknown): { apiKeyConfigured: boolean | null; status: string | null } {
   const root = asDict(raw)
+  const nestedKey = asDict(pick(root, 'api_key', 'apiKey'))
   const keyVal = pick(
     root,
     'api_key_configured',
@@ -235,7 +293,7 @@ export function normalizeHealth(raw: unknown): { apiKeyConfigured: boolean | nul
     'keyConfigured',
     'data_go_kr_configured',
     'dataGoKrConfigured',
-  )
+  ) ?? pick(nestedKey, 'configured', 'is_set', 'set')
   const status = toText(pick(root, 'status', 'service', 'state'))
   let configured: boolean | null = null
   if (typeof keyVal === 'boolean') configured = keyVal
@@ -260,27 +318,24 @@ export function normalizeStops(raw: unknown): StopSearchResult[] {
   return out
 }
 
-/** 응답 본문에서 서버 오류(missing_api_key 등)를 찾아낸다. */
+/**
+ * 응답 본문에서 서버 오류를 찾아낸다.
+ * 백엔드 `TransitError.as_dict()` = { ok:false, error:'missing_api_key'|'bus_not_found'|..., message, hint?, detail? }
+ * health 응답처럼 status 만 'missing_api_key' 인 정상(200) 응답은 오류로 보지 않는다.
+ */
 export function detectServerError(body: unknown): { code: string; message: string | null } | null {
   if (!isDict(body)) return null
-  const err = pick(body, 'error', 'code', 'detail', 'message')
   const ok = pick(body, 'ok', 'success')
+  const errCode = toText(pick(body, 'error', 'code'))
   const status = toText(pick(body, 'status'))
-  const codeText = typeof err === 'string' ? err : toText(pick(asDict(err), 'code', 'error', 'type'))
-  const message = typeof err === 'string' ? null : toText(pick(asDict(err), 'message', 'detail'))
-  const detail = typeof body.detail === 'string' ? body.detail : null
-  const joined = [codeText, message, detail, status].filter(Boolean).join(' ').toLowerCase()
+  const message = toText(pick(body, 'message', 'detail'))
 
-  if (joined.includes('missing_api_key') || joined.includes('api key') || joined.includes('api_key')) {
-    if (joined.includes('missing') || joined.includes('not configured') || joined.includes('미설정') || joined.includes('없')) {
-      return { code: 'missing_api_key', message: message ?? detail }
-    }
+  const isError = ok === false || errCode !== null || status === 'error' || status === 'unavailable'
+  if (!isError) return null
+
+  const joined = [errCode, message, status].filter(Boolean).join(' ').toLowerCase()
+  if (joined.includes('missing_api_key') || (joined.includes('api key') && (joined.includes('missing') || joined.includes('not configured')))) {
+    return { code: 'missing_api_key', message: message ?? null }
   }
-  if (ok === false || status === 'error' || status === 'unavailable') {
-    return {
-      code: codeText ?? detail ?? status ?? 'error',
-      message: message ?? detail,
-    }
-  }
-  return null
+  return { code: errCode ?? status ?? 'error', message: message ?? null }
 }

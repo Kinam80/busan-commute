@@ -333,7 +333,7 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                   <input
                     type="number"
                     min={0}
-                    max={120}
+                    max={30}
                     inputMode="numeric"
                     value={Number.isFinite(view.draft.walkMinutes) ? view.draft.walkMinutes : 0}
                     onChange={(e) => patch({ walkMinutes: e.target.value === '' ? 0 : Number(e.target.value) })}
@@ -392,7 +392,7 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                     inputMode="numeric"
                     value={view.draft.scode}
                     onChange={(e) => patch({ scode: e.target.value })}
-                    placeholder="113"
+                    placeholder="112"
                   />
                 </label>
                 <label className="field">
