@@ -696,6 +696,17 @@ input:focus-visible {
 .toggle--mini .toggle__label {
   font-size: 12px;
   color: var(--muted);
+  white-space: nowrap;
+}
+
+.hero__notify-foot .toggle--mini {
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.hero__notify-foot .hero__perm {
+  flex: 1;
+  min-width: 0;
 }
 
 .toggle__desc {

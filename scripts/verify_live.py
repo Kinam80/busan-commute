@@ -116,10 +116,11 @@ def run_live(p):
     browser = launch(p)
     ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True, locale="ko-KR", timezone_id="Asia/Seoul")
     page = ctx.new_page()
-    console, errors, failed = [], [], []
+    console, errors, failed, bad_responses = [], [], [], []
     page.on("console", lambda m: console.append({"type": m.type, "text": m.text[:300]}) if m.type in ("error", "warning") else None)
     page.on("pageerror", lambda e: errors.append(str(e)[:300]))
     page.on("requestfailed", lambda r: failed.append({"url": r.url[:160], "err": r.failure}))
+    page.on("response", lambda r: bad_responses.append({"status": r.status, "url": r.url[:200]}) if r.status >= 400 else None)
 
     page.goto(URL, wait_until="domcontentloaded")
     page.wait_for_selector(".hero", timeout=20000)
@@ -155,7 +156,7 @@ def run_live(p):
 
     ctx.close()
     browser.close()
-    return {"info": info, "before": before, "after": after, "form_fields": form_fields, "pwa": pwa, "sw_registered": sw_registered, "console": console, "pageerrors": errors, "failed": failed}
+    return {"info": info, "before": before, "after": after, "form_fields": form_fields, "pwa": pwa, "sw_registered": sw_registered, "console": console, "pageerrors": errors, "failed": failed, "bad_responses": bad_responses}
 
 
 def run_fixture(p):
@@ -188,6 +189,19 @@ def run_fixture(p):
     page.screenshot(path=f"{OUT}/fixture-01-success-top.png")
     page.screenshot(path=f"{OUT}/fixture-02-success-full.png", full_page=True)
 
+    # 맨 아래까지 스크롤 — 하단 고정 광고가 푸터/카드를 가리지 않는지 실측
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    page.wait_for_timeout(500)
+    page.screenshot(path=f"{OUT}/fixture-05-success-bottom.png")
+    bottom_check = page.evaluate("""() => {
+      const footer = document.querySelector('.footer').getBoundingClientRect();
+      const anchor = document.querySelector('.ad-slot--anchor').getBoundingClientRect();
+      const lastCard = [...document.querySelectorAll('.card')].pop().getBoundingClientRect();
+      return {footerBottom: Math.round(footer.bottom), lastCardBottom: Math.round(lastCard.bottom), anchorTop: Math.round(anchor.top), footerHidden: footer.bottom > anchor.top};
+    }""")
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(300)
+
     # 알림 토글 5분 켜기 → 토글 켜짐 상태 + 배너 확인
     page.locator("#notify-5min").click()
     page.wait_for_timeout(600)
@@ -204,7 +218,7 @@ def run_fixture(p):
     results = page.locator(".search-item").count()
     ctx.close()
     browser.close()
-    return {"info": info, "toast": toast, "stop_results": results, "console": console, "pageerrors": errors}
+    return {"info": info, "toast": toast, "stop_results": results, "bottom_check": bottom_check, "console": console, "pageerrors": errors}
 
 
 with sync_playwright() as pw:
@@ -228,6 +242,7 @@ print(json.dumps({
     "live_console_errors": [c for c in live["console"] if c["type"] == "error"],
     "live_pageerrors": live["pageerrors"],
     "live_failed": live["failed"],
+    "live_bad_responses": live.get("bad_responses"),
     "fixture_arrival": fixture["info"].get("arrivalTime"),
     "fixture_version": fixture["info"].get("versionBadge"),
     "fixture_overflow": fixture["info"].get("horizOverflow"),
@@ -236,4 +251,5 @@ print(json.dumps({
     "fixture_pageerrors": fixture["pageerrors"],
     "fixture_toast": fixture["toast"],
     "fixture_stop_results": fixture["stop_results"],
+    "fixture_bottom_check": fixture["bottom_check"],
 }, ensure_ascii=False, indent=2))
