@@ -251,9 +251,35 @@ function RouteChips({
   if (loading) return <p className="search-msg">이 정류장을 지나는 버스를 찾는 중…</p>
   if (message) return <p className="search-msg">{message}</p>
   if (routes.length === 0) return null
+  return <RouteChipList routes={routes} selectedLineId={selectedLineId} selectedBusNo={selectedBusNo} label={label} onPick={onPick} />
+}
+
+const CHIP_LIMIT = 12
+
+function RouteChipList({
+  routes,
+  selectedLineId,
+  selectedBusNo,
+  label,
+  onPick,
+}: {
+  routes: StopRoute[]
+  selectedLineId: string
+  selectedBusNo: string
+  label: string
+  onPick: (route: StopRoute) => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  // 노선 번호 순으로 정렬 — 찾는 버스를 빨리 찾고, 아직 오지 않는 노선(min1 없음)도 뒤에 그대로 보인다.
+  const ordered = [...routes].sort((a, b) => a.routeNo.localeCompare(b.routeNo, 'ko', { numeric: true }))
+  // 선택한 노선이 접힌 목록 밖에 있으면 항상 보이게 한다
+  const visible = expanded
+    ? ordered
+    : ordered.filter((r, i) => i < CHIP_LIMIT || (selectedLineId.trim() !== '' && r.lineId === selectedLineId))
+  const hidden = ordered.length - visible.length
   return (
     <div className="route-chips" role="group" aria-label={label}>
-      {routes.map((r) => {
+      {visible.map((r) => {
         const selected =
           selectedLineId.trim() !== ''
             ? r.lineId === selectedLineId
@@ -271,6 +297,11 @@ function RouteChips({
           </button>
         )
       })}
+      {hidden > 0 && (
+        <button type="button" className="route-chip route-chip--more" onClick={() => setExpanded(true)}>
+          +{hidden}개 더 보기
+        </button>
+      )}
     </div>
   )
 }
@@ -297,7 +328,8 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
   // 도착 정류장은 도착에 쓸 버스 노선 위에서 고른다 (직통: 첫 버스, 버스 환승: 두 번째 버스)
   const destStopsForSearch = mode === 'bus' ? transferBusRouteStops.stops : busRouteStops.stops
   const destStopsLoading = mode === 'bus' ? transferBusRouteStops.loading : busRouteStops.loading
-  const destStopSearch = useStopSearch(editing && mode !== 'subway' && destStopsForSearch.length === 0)
+  // 노선 정류소 순서를 불러오는 중에는 일반 정류장 검색을 띄우지 않는다(순서가 없는 다른 방향 정류장을 고르는 일 방지)
+  const destStopSearch = useStopSearch(editing && mode !== 'subway' && destStopsForSearch.length === 0 && !destStopsLoading)
 
   const resetSearches = useCallback(() => {
     originSearch.reset()
@@ -522,7 +554,14 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
   const destRouteMatches =
     draft && destQuery.length >= 1 && destStopsForSearch.length > 0
       ? destStopsForSearch
-          .filter((s) => s.name.toLowerCase().includes(destQuery.toLowerCase()) || (s.arsNo !== '' && s.arsNo.includes(destQuery)))
+          .filter((s) => {
+            // 왕복 노선은 같은 정류장이 앞뒤로 두 번 나온다 — 타고 가는 방향(승차 정류장 뒤)만 보여 준다
+            if (originOrder !== null && s.order !== null && s.order <= originOrder) return false
+            return (
+              s.name.toLowerCase().includes(destQuery.toLowerCase()) ||
+              (s.arsNo !== '' && s.arsNo.includes(destQuery))
+            )
+          })
           .slice(0, 8)
       : []
 
@@ -905,7 +944,7 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                                     <strong>{s.name}</strong>
                                     <span>
                                       {s.arsNo ? `정류소 ${s.arsNo}` : '정류소 번호 없음'}
-                                      {diff !== null && diff > 0 ? ` · 출발에서 ${diff}정거장` : ''}
+                                      {diff !== null && diff > 0 ? ` · ${mode === 'bus' ? '환승 정류장에서' : '출발에서'} ${diff}정거장` : ''}
                                     </span>
                                   </button>
                                 </li>
@@ -914,6 +953,8 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                           </ul>
                         )}
                       </div>
+                    ) : destStopsLoading ? (
+                      <p className="search-msg">노선의 정류장 순서를 불러오는 중…</p>
                     ) : (
                       <StopSearchResults search={destStopSearch} onPick={pickDestStop} />
                     )}
@@ -925,7 +966,6 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                         {mode === 'bus' && transferStopsBetween !== null ? ` · 환승 정류장에서 ${transferStopsBetween}정거장` : ''}
                       </p>
                     )}
-                    {destStopsLoading && <p className="search-msg">노선의 정류장 순서를 불러오는 중…</p>}
                   </div>
                 )}
 

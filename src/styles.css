@@ -1555,6 +1555,12 @@ input:focus-visible {
   color: #7dd3fc;
 }
 
+.route-chip--more {
+  border-style: dashed;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
 .picked-line {
   margin: 0;
   font-size: 11.5px;
