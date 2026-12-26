@@ -2,7 +2,7 @@
  * - 앱 셸(HTML·JS·CSS·아이콘·매니페스트)은 캐시로 오프라인에서도 열린다.
  * - /api/ 를 포함한 교통 API 응답은 절대 캐시하지 않는다 (항상 네트워크 최신).
  */
-const VERSION = 'v1.0.0'
+const VERSION = 'v1.1.0'
 const CACHE = `busan-commute-shell-${VERSION}`
 const SHELL = [
   './',

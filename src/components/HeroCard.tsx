@@ -1,6 +1,7 @@
 import type { CommuteData, CommuteRoute, NotificationSettings, TransitApiError } from '../types'
 import type { PermissionState } from '../lib/notify'
 import { formatKstHHMMSS, minutesText, normalizeClockValue, stationsText } from '../lib/time'
+import { routeTransferMode } from '../lib/routes'
 
 interface HeroCardProps {
   route: CommuteRoute
@@ -27,6 +28,8 @@ export function HeroCard({
 }: HeroCardProps) {
   const bus = data?.bus.arrivals[0] ?? null
   const train = data?.subway.trains[0] ?? null
+  const mode = routeTransferMode(route)
+  const transferBusFirst = data?.transferBus?.arrivals[0] ?? null
 
   const arrivalClock = normalizeClockValue(data?.plan.arriveAt)
   const totalMinutes = data?.plan.totalMinutes ?? null
@@ -34,6 +37,20 @@ export function HeroCard({
 
   const busAvailable = Boolean(data)
   const trainAvailable = Boolean(data)
+
+  const destText =
+    mode === 'subway'
+      ? `${route.destination} · 총 ${totalMinutes !== null ? `${totalMinutes}분` : '—'} · 환승 도보 ${walkMinutes}분`
+      : mode === 'bus'
+        ? `${route.destination} · 총 ${totalMinutes !== null ? `${Math.round(totalMinutes)}분` : '—'} · 버스 환승 ${walkMinutes}분`
+        : `${route.destination} · 총 ${totalMinutes !== null ? `${Math.round(totalMinutes)}분` : '—'} · 환승 없음`
+
+  const directBasis = (() => {
+    if (!data) return '도착 정보 없음'
+    if (totalMinutes === null || !data.plan.busRideSource || data.plan.busRideSource === 'none') return '소요시간 정보 없음'
+    if (data.plan.busRideSource === 'given') return `입력한 소요 ${Math.round(data.plan.busRideMinutes ?? 0)}분 기준`
+    return `정거장 ${data.plan.busStops ?? '—'}개 기준 어림`
+  })()
 
   return (
     <section className="hero" aria-label="지금 나가면 도착 정보">
@@ -52,10 +69,13 @@ export function HeroCard({
             {arrivalClock ?? '—:—'}
           </span>
           <span className="hero__time-unit">도착</span>
+          {mode !== 'subway' && (
+            <span className="tag tag--estimate" data-testid="estimate-tag" title="실시간 도착정보와 소요 시간으로 계산한 예상 시각이에요">
+              예상
+            </span>
+          )}
         </div>
-        <div className="hero__dest">
-          {route.destination} · 총 {totalMinutes !== null ? `${totalMinutes}분` : '—'} · 환승 도보 {walkMinutes}분
-        </div>
+        <div className="hero__dest">{destText}</div>
       </div>
 
       <div className="hero__stats">
@@ -72,21 +92,61 @@ export function HeroCard({
             {bus?.lowFloor1 && <span className="tag tag--low">저상</span>}
           </div>
         </div>
-        <div className="stat">
-          <div className="stat__label">
-            <span className="stat__badge stat__badge--subway">지하철</span>
-            {route.subwayLine} {route.subwayStationName} · {route.direction}
+        {mode === 'subway' ? (
+          <div className="stat">
+            <div className="stat__label">
+              <span className="stat__badge stat__badge--subway">지하철</span>
+              {route.subwayLine} {route.subwayStationName} · {route.direction}
+            </div>
+            <div className="stat__value" data-testid="subway-minutes">
+              {trainAvailable ? minutesText(train?.minutesUntil ?? null) : '—'}
+            </div>
+            <div className="stat__sub" data-testid="subway-time">
+              {trainAvailable
+                ? [train?.time ? `${train.time} 출발` : null, train?.minutesUntil === null || train?.minutesUntil === undefined ? '시각표 대기' : null, destinationLabel(train?.destination, route.direction)].filter(Boolean).join(' · ')
+                : '다음 열차 정보 없음'}
+            </div>
           </div>
-          <div className="stat__value" data-testid="subway-minutes">
-            {trainAvailable ? minutesText(train?.minutesUntil ?? null) : '—'}
+        ) : mode === 'bus' ? (
+          <div className="stat">
+            <div className="stat__label">
+              <span className="stat__badge stat__badge--subway">환승</span>
+              {route.transferBusNo}번 · {route.transferStopName}
+            </div>
+            <div className="stat__value" data-testid="transfer-bus-minutes">
+              {data ? minutesText(transferBusFirst?.min1 ?? null) : '—'}
+            </div>
+            <div className="stat__sub" data-testid="transfer-bus-stations">
+              {data
+                ? transferBusFirst
+                  ? `남은 ${stationsText(transferBusFirst.station1 ?? null)}`
+                  : '환승 버스 도착 정보 없음'
+                : '도착 정보 없음'}
+            </div>
           </div>
-          <div className="stat__sub" data-testid="subway-time">
-            {trainAvailable
-              ? [train?.time ? `${train.time} 출발` : null, train?.minutesUntil === null || train?.minutesUntil === undefined ? '시각표 대기' : null, destinationLabel(train?.destination, route.direction)].filter(Boolean).join(' · ')
-              : '다음 열차 정보 없음'}
+        ) : (
+          <div className="stat">
+            <div className="stat__label">
+              <span className="stat__badge stat__badge--bus">직통</span>
+              {route.busNo}번 → {route.destination}
+            </div>
+            <div className="stat__value" data-testid="direct-minutes">
+              {totalMinutes !== null ? `${Math.round(totalMinutes)}분` : '—'}
+            </div>
+            <div className="stat__sub" data-testid="direct-basis">
+              {directBasis}
+            </div>
           </div>
-        </div>
+        )}
       </div>
+
+      {data?.notes && data.notes.length > 0 && (mode !== 'subway' || totalMinutes === null) && (
+        <ul className="hero__notes" data-testid="plan-notes">
+          {data.notes.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
+      )}
 
       {error && data && (
         <div className="hero__stale" role="status">
@@ -121,7 +181,7 @@ export function HeroCard({
         <label className="toggle" htmlFor="notify-5min">
           <span className="toggle__text">
             <span className="toggle__label">버스 5분 전 알림</span>
-            <span className="toggle__desc">88-1번 버스가 5분 이내로 오면 알려줘요</span>
+            <span className="toggle__desc">{route.busNo}번 버스가 5분 이내로 오면 알려줘요</span>
           </span>
           <span className={`toggle__switch ${settings.notify5Min ? 'is-on' : ''}`}>
             <input

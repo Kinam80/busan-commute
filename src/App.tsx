@@ -5,6 +5,7 @@ import {
   loadActiveRouteId,
   loadRoutes,
   loadSettings,
+  routeTransferMode,
   saveActiveRouteId,
   saveRoutes,
   saveSettings,
@@ -22,7 +23,7 @@ import { APP_VERSION } from './version'
 import { RouteTabs } from './components/RouteTabs'
 import { StatusBanner } from './components/StatusBanner'
 import { HeroCard } from './components/HeroCard'
-import { BusCard, SubwayCard, WalkCard } from './components/TransitCards'
+import { BusCard, DirectBusCard, SubwayCard, TransferBusCard, WalkCard } from './components/TransitCards'
 import { AdSlot } from './components/AdSlot'
 import { RouteSheet } from './components/RouteSheet'
 
@@ -51,6 +52,7 @@ export default function App() {
     () => routes.find((r) => r.id === activeId) ?? routes[0] ?? DEFAULT_ROUTE,
     [routes, activeId],
   )
+  const transferMode = routeTransferMode(route)
 
   const { data, error, loading, refreshing, lastUpdated, refresh } = useCommute(route)
 
@@ -229,9 +231,25 @@ export default function App() {
 
         <AdSlot variant="inline" slot={import.meta.env.VITE_ADSENSE_SLOT_INLINE} />
 
-        <BusCard route={route} data={data} />
-        <WalkCard route={route} data={data} />
-        <SubwayCard route={route} data={data} />
+        {transferMode === 'subway' && (
+          <>
+            <BusCard route={route} data={data} />
+            <WalkCard route={route} data={data} />
+            <SubwayCard route={route} data={data} />
+          </>
+        )}
+        {transferMode === 'none' && (
+          <>
+            <BusCard route={route} data={data} />
+            <DirectBusCard route={route} data={data} />
+          </>
+        )}
+        {transferMode === 'bus' && (
+          <>
+            <BusCard route={route} data={data} />
+            <TransferBusCard route={route} data={data} />
+          </>
+        )}
 
         <footer className="footer">
           <p>데이터 출처 · 공공데이터포털 부산버스정보시스템, 부산교통공사</p>

@@ -144,3 +144,162 @@ export function SubwayCard({ route, data }: SectionProps) {
     </section>
   )
 }
+
+/** 직통 버스 카드 — 환승 없이 한 노선으로 도착 */
+export function DirectBusCard({ route, data }: SectionProps) {
+  const plan = data?.plan
+  const stops = plan?.busStops ?? null
+  const rideMin = plan?.busRideMinutes ?? null
+  const source = plan?.busRideSource ?? null
+  return (
+    <section className="card" aria-label="직통 버스 안내" data-testid="direct-card">
+      <header className="card__head">
+        <h2 className="card__title">
+          <span className="card__emoji" aria-hidden="true">
+            🚏
+          </span>
+          직통 · {route.busNo}번
+        </h2>
+        <span className="card__sub">환승 없음</span>
+      </header>
+
+      <div className="walk walk--wrap">
+        <div className="walk__stop">
+          <span className="walk__pin" aria-hidden="true" />
+          <div>
+            <strong>{route.busStopName}</strong>
+            <span>승차</span>
+          </div>
+        </div>
+        <div className="walk__line" aria-hidden="true">
+          <span>{rideMin !== null ? `약 ${Math.round(rideMin)}분` : '소요 시간 미정'}</span>
+        </div>
+        <div className="walk__stop walk__stop--end">
+          <span className="walk__pin walk__pin--subway" aria-hidden="true" />
+          <div>
+            <strong>{route.destStopName || route.destination}</strong>
+            <span>하차</span>
+          </div>
+        </div>
+      </div>
+
+      {(stops !== null || source !== null) && (
+        <div className="card__facts">
+          {stops !== null && <span>출발 → 도착 {stops}정거장</span>}
+          {source === 'given' && rideMin !== null && <span>입력한 소요 {Math.round(rideMin)}분 기준</span>}
+          {source === 'stops' && rideMin !== null && <span>정거장 수 × 평균 95초 어림 약 {Math.round(rideMin)}분</span>}
+          {source === 'none' && <span>소요 시간 정보 없음</span>}
+        </div>
+      )}
+
+      {data?.notes && data.notes.length > 0 && (
+        <ul className="card__notes">
+          {data.notes.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
+      )}
+
+      <div className="card__goal">
+        <span>최종 도착지</span>
+        <strong>
+          {route.busStopName} → {route.destination}
+        </strong>
+      </div>
+    </section>
+  )
+}
+
+/** 버스 환승 카드 — 환승 정류장에서 갈아타는 두 번째 버스의 실시간 도착 */
+export function TransferBusCard({ route, data }: SectionProps) {
+  const arrivals = data?.transferBus?.arrivals ?? []
+  const first = arrivals[0] ?? null
+  const second = first
+    ? first.min2 !== null
+      ? { min: first.min2, station: first.station2, lowFloor: first.lowFloor2, carNo: first.carNo2 }
+      : arrivals[1]
+        ? { min: arrivals[1].min1, station: arrivals[1].station1, lowFloor: arrivals[1].lowFloor1, carNo: arrivals[1].carNo1 }
+        : null
+    : null
+
+  return (
+    <section className="card" aria-label="환승 버스 도착 정보" data-testid="transfer-bus-card">
+      <header className="card__head">
+        <h2 className="card__title">
+          <span className="card__emoji" aria-hidden="true">
+            🚏
+          </span>
+          환승 · {route.transferBusNo}번
+        </h2>
+        <span className="card__sub">{route.transferStopName || '환승 정류장'}</span>
+      </header>
+
+      <div className="walk walk--wrap">
+        <div className="walk__stop">
+          <span className="walk__pin" aria-hidden="true" />
+          <div>
+            <strong>{route.transferStopName || '환승 하차지'}</strong>
+            <span>하차</span>
+          </div>
+        </div>
+        <div className="walk__line" aria-hidden="true">
+          <span>도보·대기 {route.walkMinutes}분</span>
+        </div>
+        <div className="walk__stop walk__stop--end">
+          <span className="walk__pin walk__pin--subway" aria-hidden="true" />
+          <div>
+            <strong>{route.transferBusNo}번</strong>
+            <span>환승 승차</span>
+          </div>
+        </div>
+      </div>
+
+      {!data ? (
+        <p className="card__empty">환승 버스 도착 정보를 불러오는 중이에요.</p>
+      ) : !route.transferStopId ? (
+        <p className="card__empty">환승 정류장을 검색에서 고르면 환승 버스의 실시간 도착을 보여 드려요.</p>
+      ) : !first ? (
+        <p className="card__empty">지금은 환승 정류장({route.transferStopName})의 {route.transferBusNo}번 도착 예정 정보가 없어요.</p>
+      ) : (
+        <div className="arrivals">
+          <div className="arrival arrival--first">
+            <div className="arrival__main">
+              <span className="arrival__min">{minutesText(first.min1)}</span>
+              <span className="arrival__station">
+                {first.station1 !== null ? `${first.station1}정거장 남음` : stationsText(null)}
+              </span>
+            </div>
+            <div className="arrival__tags">
+              {first.lowFloor1 && <span className="tag tag--low">저상버스</span>}
+              {first.carNo1 && <span className="tag">{first.carNo1}호</span>}
+            </div>
+          </div>
+          {second && (
+            <div className="arrival arrival--second">
+              <span className="arrival__min-sm">{minutesText(second.min)}</span>
+              <span className="arrival__station-sm">{stationsText(second.station)}</span>
+              {second.lowFloor && <span className="tag tag--low">저상</span>}
+              {second.carNo && <span className="tag">{second.carNo}호</span>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {data?.notes && data.notes.length > 0 && (
+        <ul className="card__notes">
+          {data.notes.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
+      )}
+
+      <div className="card__goal">
+        <span>최종 도착지</span>
+        <strong>
+          {route.transferStopName} → {route.destination}
+        </strong>
+      </div>
+    </section>
+  )
+}
+

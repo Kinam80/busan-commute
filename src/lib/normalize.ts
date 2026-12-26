@@ -8,7 +8,10 @@ import type {
   BusArrival,
   CommuteData,
   CommutePlan,
+  RouteStop,
+  StopRoute,
   StopSearchResult,
+  SubwayStation,
   TrainArrival,
 } from '../types'
 import { normalizeClockValue } from './time'
@@ -119,6 +122,8 @@ function normalizeArrival(item: unknown): BusArrival | null {
       toText(pick(item, 'car_no2', 'carno2', 'carNo2', 'vehicle2', 'vehicle_no_2')) ??
       toText(pick(second, 'carNo', 'vehicle')) ??
       toText(pick(bus2, 'car_no')),
+    stopOrder: toNumber(pick(item, 'stop_order', 'stopOrder', 'bstopidx', 'order')),
+    lineId: toText(pick(item, 'lineid', 'lineId', 'line_id')),
   }
 
   // 남은 분 정보가 하나도 없으면 쓸모없는 항목으로 본다.
@@ -316,6 +321,79 @@ export function normalizeStops(raw: unknown): StopSearchResult[] {
     out.push({ id: id ?? '', name, arsNo })
   }
   return out
+}
+
+/**
+ * `/api/transit/bus/arrivals` 응답에서 '이 정류장을 지나는 노선 목록' 을 뽑는다.
+ * 도착 예정이 아직 없는 노선(min1·min2 없음)도 빼지 않고 모두 남긴다.
+ */
+export function normalizeStopRoutes(raw: unknown): StopRoute[] {
+  const root = asDict(raw)
+  const list = firstArray(pick(root, 'arrivals', 'routes', 'items', 'list', 'data'))
+  const out: StopRoute[] = []
+  const seen = new Set<string>()
+  for (const it of list) {
+    if (!isDict(it)) continue
+    const routeNo = toText(pick(it, 'route_no', 'routeNo', 'lineno', 'line_no', 'lineNo', 'bus_no'))
+    if (!routeNo) continue
+    const lineId = toText(pick(it, 'lineid', 'lineId', 'line_id')) ?? ''
+    const key = `${routeNo}|${lineId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      routeNo,
+      lineId,
+      min1: toNumber(pick(it, 'min1', 'min_1', 'minutes')),
+      station1: toNumber(pick(it, 'station1', 'station_1', 'stops_left')),
+      stopOrder: toNumber(pick(it, 'stop_order', 'stopOrder', 'bstopidx')),
+    })
+  }
+  return out
+}
+
+/** `/api/transit/bus/route` → 노선의 정류소 순서 */
+export function normalizeRouteStops(raw: unknown): RouteStop[] {
+  const root = asDict(raw)
+  const list = firstArray(pick(root, 'stops', 'items', 'list', 'data'))
+  const out: RouteStop[] = []
+  for (const it of list) {
+    if (!isDict(it)) continue
+    const name = toText(pick(it, 'name', 'bstopnm', 'stop_name', 'nodenm'))
+    const id = toText(pick(it, 'bstopid', 'id', 'nodeid', 'node_id', 'stop_id')) ?? ''
+    if (!name) continue
+    out.push({
+      order: toNumber(pick(it, 'order', 'bstopidx', 'index')),
+      id,
+      name,
+      arsNo: toText(pick(it, 'arsno', 'arsNo', 'ars_no')) ?? '',
+    })
+  }
+  out.sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999))
+  return out
+}
+
+/** `/api/transit/subway/stations` → 역 검색 결과 */
+export function normalizeSubwayStations(raw: unknown): SubwayStation[] {
+  const root = asDict(raw)
+  const list = firstArray(pick(root, 'stations', 'items', 'results', 'list', 'data'))
+  const out: SubwayStation[] = []
+  for (const it of list) {
+    if (!isDict(it)) continue
+    const name = toText(pick(it, 'name', 'station_name', 'stationName'))
+    const scode = toText(pick(it, 'scode', 'code', 'station_code', 'id'))
+    const line = toText(pick(it, 'line', 'line_name', 'lineName')) ?? ''
+    if (!name || !scode) continue
+    out.push({ scode, name, line })
+  }
+  return out
+}
+
+/** 역 코드 대역/문자열 → 화면 표시용 노선명 ("1" → "1호선", "동해선" 그대로) */
+export function subwayLineLabel(line: string): string {
+  const s = line.trim()
+  if (!s) return ''
+  if (/^\d+$/.test(s)) return `${s}호선`
+  return s
 }
 
 /**

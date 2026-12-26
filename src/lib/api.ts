@@ -9,7 +9,10 @@ import type {
   CommuteData,
   CommutePlan,
   CommuteRoute,
+  RouteStop,
+  StopRoute,
   StopSearchResult,
+  SubwayStation,
   TrainArrival,
 } from '../types'
 import { TransitApiError } from '../types'
@@ -19,10 +22,15 @@ import {
   normalizeCommute,
   normalizeHealth,
   normalizePlan,
+  normalizeRouteStops,
+  normalizeStopRoutes,
   normalizeStops,
+  normalizeSubwayStations,
   normalizeSubwayTrains,
 } from './normalize'
 import { lineMatches } from './time'
+import { routeTransferMode } from './routes'
+import { estimateBusTransfer, estimateDirectBus, stopsBetween } from './directPlan'
 
 export const API_BASE = (import.meta.env.VITE_API_BASE ?? 'https://api.hancum.com').replace(/\/+$/, '')
 
@@ -193,18 +201,47 @@ export async function fetchBusArrivals(route: CommuteRoute, signal?: AbortSignal
   return filterRouteBus(normalizeBusArrivals(body), route)
 }
 
+/** 임의의 정류장에서 특정 노선의 실시간 도착 (버스 환승 두 번째 구간용) */
+export async function fetchBusArrivalsAtStop(
+  stop: { stopId?: string; arsNo?: string; busNo?: string; lineId?: string },
+  signal?: AbortSignal,
+): Promise<BusArrival[]> {
+  const body = await requestJson(
+    '/api/transit/bus/arrivals',
+    {
+      bstopid: stop.stopId || undefined,
+      arsno: stop.stopId ? undefined : stop.arsNo || undefined,
+      lineid: stop.lineId || undefined,
+      route_no: stop.busNo || undefined,
+      limit: 60,
+    },
+    signal,
+  )
+  const arrivals = normalizeBusArrivals(body)
+  if (!stop.busNo) return arrivals
+  return arrivals.filter((a) => lineMatches(a.lineNo, stop.busNo as string))
+}
+
 export async function fetchSubwayNext(route: CommuteRoute, signal?: AbortSignal): Promise<TrainArrival[]> {
   const body = await requestJson('/api/transit/subway/next', subwayParams(route), signal)
   return normalizeSubwayTrains(body)
 }
 
 /**
- * 출퇴근 전체 정보를 가져온다.
- * 1) `/api/transit/commute` 를 먼저 호출
- * 2) 응답에 버스/지하철 항목이 비어 있으면 각각의 엔드포인트로 보강
- * 3) commute 엔드포인트 자체가 아직 없으면(404) 개별 엔드포인트로 대체
+ * 출퇴근 전체 정보를 가져온다 — 루트의 환승 방식에 따라 경로를 나눈다.
+ * - subway: `/api/transit/commute` (실패 시 개별 엔드포인트로 보강)
+ * - none:   버스 직통 — 도착정보 실시간 + (정거장 수 또는 입력한 소요 시간으로) 도착 예정 어림
+ * - bus:    버스 환승 — 출발·환승 정류장 도착정보 실시간 + 도착 예정 어림
+ * 어느 경우에도 없는 값을 지어내지 않는다.
  */
 export async function fetchCommute(route: CommuteRoute, signal?: AbortSignal): Promise<CommuteData> {
+  const mode = routeTransferMode(route)
+  if (mode === 'none') return fetchDirectBusCommute(route, signal)
+  if (mode === 'bus') return fetchBusTransferCommute(route, signal)
+  return fetchSubwayCommute(route, signal)
+}
+
+async function fetchSubwayCommute(route: CommuteRoute, signal?: AbortSignal): Promise<CommuteData> {
   let data: CommuteData | null = null
   let primaryError: TransitApiError | null = null
 
@@ -273,11 +310,154 @@ export async function fetchCommute(route: CommuteRoute, signal?: AbortSignal): P
   data.subway.stationName = data.subway.stationName ?? route.subwayStationName
   data.subway.direction = data.subway.direction ?? route.direction
   data.fetchedAt = new Date().toISOString()
+  data.mode = 'subway'
 
   // commute 응답이 계획 없이 개별 목록만 준 경우, 도착 예정 시각을 계산할 수 있는 만큼만 계산한다.
   data.plan = fillPlan(data.plan, route)
 
   return data
+}
+
+/** 노선 ID 가 비어 있으면 정류장 경유 노선 목록에서 번호로 찾아낸다 (정류소 순서 조회용). */
+async function resolveLineId(route: CommuteRoute, signal?: AbortSignal): Promise<string> {
+  if (route.lineId.trim()) return route.lineId.trim()
+  if (!route.busStopId.trim()) return ''
+  try {
+    const routes = await fetchStopRoutes(route.busStopId, signal)
+    return routes.find((r) => lineMatches(r.routeNo, route.busNo))?.lineId ?? ''
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
+    return ''
+  }
+}
+
+async function fetchRouteStopsSafe(lineId: string, signal?: AbortSignal): Promise<RouteStop[]> {
+  if (!lineId) return []
+  try {
+    return await fetchBusRouteStops(lineId, signal)
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
+    return []
+  }
+}
+
+/** 버스 직통 루트 — 실시간 버스 도착 + 도착 예정 시각(어림, 근거를 notes 로 밝힘) */
+async function fetchDirectBusCommute(route: CommuteRoute, signal?: AbortSignal): Promise<CommuteData> {
+  const arrivals = await fetchBusArrivals(route, signal)
+  let stops: number | null = null
+  if (route.destStopId.trim()) {
+    const lineId = await resolveLineId(route, signal)
+    const routeStops = await fetchRouteStopsSafe(lineId, signal)
+    stops = stopsBetween(routeStops, route.busStopId, route.destStopId)
+  }
+  const waitMinutes = arrivals[0]?.min1 ?? null
+  const est = estimateDirectBus({
+    now: new Date(),
+    waitMinutes,
+    stops,
+    givenRideMinutes: route.busRideMinutes,
+  })
+  return {
+    fetchedAt: new Date().toISOString(),
+    mode: 'none',
+    bus: { stopName: route.busStopName, lineNo: route.busNo, arrivals },
+    subway: { stationName: null, direction: null, trains: [] },
+    notes: est.notes,
+    plan: {
+      ...emptyPlan(),
+      arriveAt: est.arriveAt,
+      totalMinutes: est.totalMinutes,
+      busRideMinutes: est.rideMinutes,
+      busRideSource: est.rideSource,
+      busStops: est.stops,
+    },
+  }
+}
+
+/** 버스 환승 루트 — 출발 정류장 첫 버스 + 환승 정류장 갈아탈 버스 실시간 도착 + 도착 예정 어림 */
+async function fetchBusTransferCommute(route: CommuteRoute, signal?: AbortSignal): Promise<CommuteData> {
+  const secondStopId = route.transferStopId.trim()
+  const [firstRes, secondRes] = await Promise.allSettled([
+    fetchBusArrivals(route, signal),
+    secondStopId
+      ? fetchBusArrivalsAtStop(
+          {
+            stopId: secondStopId,
+            arsNo: route.transferStopArsNo,
+            busNo: route.transferBusNo,
+            lineId: route.transferBusLineId,
+          },
+          signal,
+        )
+      : Promise.resolve([] as BusArrival[]),
+  ])
+
+  if (firstRes.status === 'rejected' && secondRes.status === 'rejected') {
+    const errs = [firstRes.reason, secondRes.reason]
+    if (errs.some((e) => e instanceof DOMException && e.name === 'AbortError')) {
+      throw errs.find((e) => e instanceof DOMException && e.name === 'AbortError')
+    }
+    const preferred = errs.find((e) => e instanceof TransitApiError && e.kind === 'missing_api_key') ?? errs[0]
+    throw preferred instanceof TransitApiError ? preferred : new TransitApiError('unknown', '실시간 정보를 불러오지 못했습니다.')
+  }
+
+  const arrivals = firstRes.status === 'fulfilled' ? firstRes.value : []
+  const secondArrivals = secondRes.status === 'fulfilled' ? secondRes.value : []
+  const notes: string[] = []
+  if (!secondStopId) {
+    notes.push('환승 정류장을 검색에서 고르면 환승 버스의 실시간 도착도 보여 드려요.')
+  } else if (secondRes.status === 'rejected') {
+    notes.push('환승 버스의 실시간 도착 정보를 불러오지 못했어요.')
+  }
+
+  const [firstLineId, secondLineId] = await Promise.all([
+    resolveLineId(route, signal),
+    route.transferBusLineId.trim() ||
+      (secondStopId && route.transferBusNo.trim()
+        ? fetchStopRoutes(secondStopId, signal)
+            .then((list) => list.find((r) => lineMatches(r.routeNo, route.transferBusNo))?.lineId ?? '')
+            .catch((err) => {
+              if (err instanceof DOMException && err.name === 'AbortError') throw err
+              return ''
+            })
+        : Promise.resolve('')),
+  ])
+  const [firstRouteStops, secondRouteStops] = await Promise.all([
+    fetchRouteStopsSafe(firstLineId, signal),
+    fetchRouteStopsSafe(secondLineId, signal),
+  ])
+  const firstStops = stopsBetween(firstRouteStops, route.busStopId, secondStopId)
+  const secondStops = stopsBetween(secondRouteStops, secondStopId, route.destStopId)
+
+  const waitMinutes = arrivals[0]?.min1 ?? null
+  const secondWaitMinutes = secondArrivals[0]?.min1 ?? null
+  const est = estimateBusTransfer({
+    now: new Date(),
+    waitMinutes,
+    firstStops,
+    givenRideMinutes: route.busRideMinutes,
+    walkMinutes: route.walkMinutes,
+    secondWaitMinutes,
+    secondStops,
+  })
+
+  return {
+    fetchedAt: new Date().toISOString(),
+    mode: 'bus',
+    bus: { stopName: route.busStopName, lineNo: route.busNo, arrivals },
+    subway: { stationName: null, direction: null, trains: [] },
+    transferBus: { stopName: route.transferStopName || null, lineNo: route.transferBusNo || null, arrivals: secondArrivals },
+    notes: [...notes, ...est.notes],
+    plan: {
+      ...emptyPlan(),
+      arriveAt: est.arriveAt,
+      totalMinutes: est.totalMinutes,
+      busRideMinutes: est.rideMinutes,
+      transferWalkMinutes: route.walkMinutes,
+      busRideSource: est.rideSource,
+      busStops: firstStops,
+    },
+  }
 }
 
 /** 백엔드가 계산해 준 계획이 비어 있을 때, 확인 가능한 값만으로 보수적으로 계산한다. */
@@ -293,6 +473,28 @@ export { normalizePlan }
 export async function fetchStops(query: string, signal?: AbortSignal): Promise<StopSearchResult[]> {
   const body = await requestJson('/api/transit/bus/stops', { q: query }, signal)
   return normalizeStops(body)
+}
+
+/** 정류장을 지나는 버스 노선 목록 (도착 예정이 없는 노선도 포함) */
+export async function fetchStopRoutes(stopId: string, signal?: AbortSignal): Promise<StopRoute[]> {
+  const id = stopId.trim()
+  if (!id) return []
+  const body = await requestJson('/api/transit/bus/arrivals', { bstopid: id, limit: 60 }, signal)
+  return normalizeStopRoutes(body)
+}
+
+/** 노선의 정류소 순서 — 출발·도착 정류장 정거장 수 계산과 도착 정류장 선택에 쓴다. */
+export async function fetchBusRouteStops(lineId: string, signal?: AbortSignal): Promise<RouteStop[]> {
+  const id = lineId.trim()
+  if (!id) return []
+  const body = await requestJson('/api/transit/bus/route', { lineid: id }, signal)
+  return normalizeRouteStops(body)
+}
+
+/** 도시철도 역 검색 — 역 코드(scode) 자동 채움용 */
+export async function fetchSubwayStations(query: string, signal?: AbortSignal): Promise<SubwayStation[]> {
+  const body = await requestJson('/api/transit/subway/stations', { q: query.trim(), limit: 20 }, signal)
+  return normalizeSubwayStations(body)
 }
 
 export async function fetchHealth(signal?: AbortSignal): Promise<{ apiKeyConfigured: boolean | null; status: string | null }> {

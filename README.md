@@ -10,9 +10,23 @@
 영도구청 **88-1번** → 중앙동 하차 → 도보 **3분** → 부산 **1호선 중앙역**(양산·노포 방면) → **양산**
 
 페이지를 열자마자 "지금 나가면 몇 분 뒤 버스가 오는지", "환승해서 양산에 몇 시에 도착하는지"를
-큰 글씨로 보여 줍니다. 우측 상단 **⚙︎ 루트 관리**에서 출발 정류장(정류장 검색 연동), 버스 노선,
-환승역·방면·도보 시간·도착지를 등록·수정·삭제할 수 있으며 `localStorage` 에 저장되고 여러 루트를
-탭으로 전환할 수 있습니다.
+큰 글씨로 보여 줍니다. 우측 상단 **⚙︎ 루트 관리**에서 출발지·환승(선택)·도착지를 등록·수정·삭제할 수 있으며
+`localStorage` 에 저장되고 여러 루트를 탭으로 전환할 수 있습니다.
+
+## v1.1.0 — 루트 편집 개편
+
+- **3단계 입력**: ① 출발 → ② 환승(선택) → ③ 도착.
+- **환승 방식 세그먼트**: `환승 없음 (직통)` / `지하철 환승` / `버스 환승`. 새 루트는 직통이 기본이고,
+  직통은 환승 지하철역 입력 없이 저장됩니다. 기존 저장 루트(`transferMode` 없음)는 지하철역 유무로 판별해 그대로 동작합니다.
+- **검색 → 자동 매핑**: 정류장 검색(`/api/transit/bus/stops`) → 선택한 정류장을 지나는 버스 칩(`/api/transit/bus/arrivals`, 도착 예정 없는 노선 포함)
+  → 노선 정류소 순서(`/api/transit/bus/route`)에서 도착 정류장 선택, 지하철역 검색(`/api/transit/subway/stations`) → `scode` 자동 채움.
+  `bstopid`·`arsno`·`scode`·`lineid` 는 기본 접힌 **고급 코드 보기** 안에 있습니다.
+- **직통 메인 화면**: 지하철 카드 없이 버스 실시간 도착(분·정거장) + 예상 도착 시각.
+  예상 시각은 `지금 + 버스 도착 대기 + 버스 소요`이며, 소요는 사용자가 입력한 값(선택) 또는
+  `정거장 수 × 평균 95초`(office-server-v2 `transit_api.BUS_SEC_PER_STOP` 과 같은 어림값)로 계산해 계산 근거를 화면에 그대로 밝힙니다.
+  근거가 없으면 도착 시각을 지어내지 않고 `—:—` 로 둡니다.
+- **버스 환승**: 환승 정류장 검색·환승 버스 노선 선택·도보/대기(분). 메인 화면은 두 정류장의 실시간 도착을 보여 주고
+  확인 가능한 값만으로 도착 예정 시각을 어림합니다(환승 버스 도착은 지금 기준 실시간이라는 점을 안내).
 
 ## 원칙
 
@@ -40,11 +54,13 @@ npm run build      # dist/
 
 ## 구조
 
-- `src/lib/api.ts` — `/api/transit/{commute,bus/arrivals,bus/stops,subway/next,health}` 클라이언트.
+- `src/lib/api.ts` — `/api/transit/{commute,bus/arrivals,bus/route,bus/stops,subway/stations,subway/next,health}` 클라이언트.
   `office-server-v2` `routers/transit.py` 계약 그대로의 질의 이름(`bus_stop_id`, `bus_line`, `bus_line_id`,
   `walk_min`, `board_station`, `board_direction`, `dest_station` / `bstopid`, `arsno`, `lineid`, `route_no` /
-  `scode`, `direction`)을 사용합니다. `/commute` 응답에는 도착 목록이 없어 `arrivals`·`subway/next` 로 보강하고,
-  `/commute` 이 아직 없으면(404) 개별 엔드포인트로 대체합니다. 응답 키 별칭도 관대하게 정규화합니다.
+  `scode`, `direction`)을 사용합니다. `fetchCommute` 는 루트의 `transferMode` 에 따라
+  지하철 환승(`/commute`, 실패 시 개별 엔드포인트 보강) · 직통 버스(도착정보 + 노선 정류소 순서) · 버스 환승(두 정류장 도착정보)으로 나뉩니다.
+  응답 키 별칭도 관대하게 정규화합니다.
+- `src/lib/directPlan.ts` — 직통·버스 환승 도착 예정 시각 어림(순수 함수)과 계산 근거 문구. 없는 값은 null.
 - `src/lib/normalize.ts` — 응답 정규화 (없는 값은 null): `arrive_at`, `total_min`, `legs[]`, `low_plate1`, `car_no1`,
   `minutes_left`, `toward` 등 실제 백엔드 필드와 호환 별칭을 모두 읽습니다.
 - `src/lib/routes.ts` — 기본 루트·localStorage 저장·검증 (기본 중앙역 scode `112`)

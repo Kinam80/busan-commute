@@ -33,7 +33,24 @@ export function useCommute(route: CommuteRoute | null) {
   const abortRef = useRef<AbortController | null>(null)
 
   const routeKey = route
-    ? [route.id, route.busStopId, route.arsNo, route.lineId, route.busNo, route.walkMinutes, route.scode, route.direction, route.destination].join('|')
+    ? [
+        route.id,
+        route.transferMode,
+        route.busStopId,
+        route.arsNo,
+        route.lineId,
+        route.busNo,
+        route.transferStopId,
+        route.transferStopArsNo,
+        route.transferBusNo,
+        route.transferBusLineId,
+        route.walkMinutes,
+        route.scode,
+        route.direction,
+        route.destination,
+        route.destStopId,
+        route.busRideMinutes,
+      ].join('|')
     : ''
 
   const run = useCallback(async (mode: 'initial' | 'refresh' | 'silent') => {

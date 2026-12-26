@@ -941,6 +941,27 @@ input:focus-visible {
   gap: 8px;
 }
 
+.walk--wrap {
+  align-items: flex-start;
+}
+
+.walk--wrap .walk__stop {
+  flex: 1 1 0;
+}
+
+.walk--wrap .walk__line {
+  margin-top: 8px;
+}
+
+.walk--wrap .walk__stop strong {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.3;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
 .walk__stop {
   display: flex;
   align-items: center;
@@ -1360,6 +1381,208 @@ input:focus-visible {
   .app {
     box-shadow: 0 0 80px rgba(14, 165, 233, 0.08);
   }
+}
+
+/* ---------- v1.1.0 루트 편집 개편 ---------- */
+.tag--mode {
+  margin-left: 6px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+}
+
+.tag--estimate {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  font-size: 11px;
+}
+
+.hero__time-row .tag--estimate {
+  align-self: center;
+  margin-left: 2px;
+}
+
+.hero__notes {
+  margin: 10px 0 0;
+  padding: 9px 12px 9px 26px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.card__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.card__facts span {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  color: #bae6fd;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.card__notes {
+  margin: 10px 0 0;
+  padding: 9px 12px 9px 26px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.route-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--line);
+}
+
+.route-step__title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.route-step__num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  color: #04121f;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.route-step__optional {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.route-step__note {
+  margin: 0;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.5;
+}
+
+.segmented {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #0a1322;
+  border: 1px solid var(--line);
+}
+
+.segmented__item {
+  min-height: 38px;
+  padding: 6px 4px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  word-break: keep-all;
+}
+
+.segmented__item.is-active {
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  color: #04121f;
+  box-shadow: 0 6px 16px -8px rgba(56, 189, 248, 0.7);
+}
+
+.route-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.route-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #0a1322;
+  color: #e2e8f0;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.route-chip strong {
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.route-chip small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.route-chip.is-selected {
+  border-color: rgba(56, 189, 248, 0.7);
+  background: rgba(56, 189, 248, 0.16);
+  color: #e0f2fe;
+}
+
+.route-chip.is-selected small {
+  color: #7dd3fc;
+}
+
+.picked-line {
+  margin: 0;
+  font-size: 11.5px;
+  color: #6ee7b7;
+  line-height: 1.45;
+}
+
+.advanced {
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: rgba(148, 163, 184, 0.05);
+  padding: 0 12px;
+}
+
+.advanced summary {
+  padding: 11px 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  cursor: pointer;
+  list-style-position: inside;
+}
+
+.advanced__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 12px;
 }
 
 @media (prefers-reduced-motion: reduce) {

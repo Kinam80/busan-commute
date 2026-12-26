@@ -1,8 +1,18 @@
-import { useEffect, useState } from 'react'
-import type { CommuteRoute, StopSearchResult } from '../types'
+import { useCallback, useEffect, useState } from 'react'
+import type {
+  CommuteRoute,
+  RouteStop,
+  StopRoute,
+  StopSearchResult,
+  SubwayStation,
+  TransferMode,
+} from '../types'
 import { TransitApiError } from '../types'
-import { createEmptyRoute, validateRouteDraft } from '../lib/routes'
-import { fetchStops } from '../lib/api'
+import { createEmptyRoute, routeSummary, routeTransferMode, validateRouteDraft } from '../lib/routes'
+import { fetchBusRouteStops, fetchStopRoutes, fetchStops, fetchSubwayStations } from '../lib/api'
+import { lineMatches, minutesText, normalizeLineNo } from '../lib/time'
+import { stopsBetween } from '../lib/directPlan'
+import { subwayLineLabel } from '../lib/normalize'
 
 interface RouteSheetProps {
   open: boolean
@@ -16,25 +26,294 @@ interface RouteSheetProps {
 
 type View = { mode: 'list' } | { mode: 'edit'; draft: CommuteRoute; isNew: boolean }
 
+const EMPTY_DEST = { destStopName: '', destStopId: '', destStopArsNo: '' }
+
+/* ---------------------------------------------------------------- 검색 훅 */
+
+/** 정류장 이름 검색 (입력 350ms 디바운스, 2글자 이상) */
+function useStopSearch(active: boolean) {
+  const [query, setQueryState] = useState('')
+  const [results, setResults] = useState<StopSearchResult[]>([])
+  const [searching, setSearching] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!active) return
+    const q = query.trim()
+    if (q.length < 2) {
+      setResults([])
+      setSearching(false)
+      setMessage(null)
+      return
+    }
+    const ctrl = new AbortController()
+    setSearching(true)
+    setMessage(null)
+    const timer = window.setTimeout(async () => {
+      try {
+        const stops = await fetchStops(q, ctrl.signal)
+        setResults(stops)
+        setSearching(false)
+        if (stops.length === 0) setMessage('검색 결과가 없어요. 다른 이름으로 찾아보거나 정류장 이름을 직접 입력해 주세요.')
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        setResults([])
+        setSearching(false)
+        if (err instanceof TransitApiError && err.kind === 'missing_api_key') {
+          setMessage('정류장 검색 서버(API 키)가 준비 중이에요. 정류장 이름과 ID는 고급 코드 보기에서 직접 입력할 수 있어요.')
+        } else {
+          setMessage('정류장 검색에 실패했어요. 정류장 이름을 직접 입력하거나 고급 코드 보기에서 ID를 넣어 주세요.')
+        }
+      }
+    }, 350)
+    return () => {
+      window.clearTimeout(timer)
+      ctrl.abort()
+    }
+  }, [active, query])
+
+  const reset = useCallback(() => {
+    setQueryState('')
+    setResults([])
+    setSearching(false)
+    setMessage(null)
+  }, [])
+
+  return { query, setQuery: setQueryState, results, searching, message, reset }
+}
+
+/** 지하철 역 검색 (입력 250ms 디바운스, 1글자 이상) */
+function useSubwaySearch(active: boolean) {
+  const [query, setQueryState] = useState('')
+  const [results, setResults] = useState<SubwayStation[]>([])
+  const [searching, setSearching] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!active) return
+    const q = query.trim()
+    if (q.length < 1) {
+      setResults([])
+      setSearching(false)
+      setMessage(null)
+      return
+    }
+    const ctrl = new AbortController()
+    setSearching(true)
+    setMessage(null)
+    const timer = window.setTimeout(async () => {
+      try {
+        const stations = await fetchSubwayStations(q, ctrl.signal)
+        setResults(stations)
+        setSearching(false)
+        if (stations.length === 0) setMessage('검색 결과가 없어요. 역 이름을 직접 입력할 수 있어요.')
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        setResults([])
+        setSearching(false)
+        setMessage('역 검색에 실패했어요. 역 이름과 역 코드는 고급 코드 보기에서 직접 입력할 수 있어요.')
+      }
+    }, 250)
+    return () => {
+      window.clearTimeout(timer)
+      ctrl.abort()
+    }
+  }, [active, query])
+
+  const reset = useCallback(() => {
+    setQueryState('')
+    setResults([])
+    setSearching(false)
+    setMessage(null)
+  }, [])
+
+  return { query, setQuery: setQueryState, results, searching, message, reset }
+}
+
+/** 정류장을 지나는 버스 노선 목록 (도착 예정이 없어도 노선은 모두 보여 준다) */
+function useStopRoutes(stopId: string, active: boolean) {
+  const [routes, setRoutes] = useState<StopRoute[]>([])
+  const [loading, setLoading] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+
+  useEffect(() => {
+    const id = stopId.trim()
+    if (!active || !id) {
+      setRoutes([])
+      setLoading(false)
+      setMessage(null)
+      return
+    }
+    const ctrl = new AbortController()
+    setLoading(true)
+    setMessage(null)
+    fetchStopRoutes(id, ctrl.signal)
+      .then((list) => {
+        setRoutes(list)
+        setLoading(false)
+        if (list.length === 0) setMessage('이 정류장을 지나는 버스를 찾지 못했어요. 노선 번호를 직접 입력해 주세요.')
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        setRoutes([])
+        setLoading(false)
+        if (err instanceof TransitApiError && err.kind === 'missing_api_key') {
+          setMessage('경유 노선 서버(API 키)가 준비 중이에요. 노선 번호를 직접 입력할 수 있어요.')
+        } else {
+          setMessage('이 정류장을 지나는 버스를 불러오지 못했어요. 노선 번호를 직접 입력해 주세요.')
+        }
+      })
+    return () => ctrl.abort()
+  }, [stopId, active])
+
+  return { routes, loading, message }
+}
+
+/** 노선의 정류소 순서 — 도착 정류장을 노선 위에서 고르고 정거장 수를 계산한다 */
+function useRouteStops(lineId: string, active: boolean) {
+  const [stops, setStops] = useState<RouteStop[]>([])
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    const id = lineId.trim()
+    if (!active || !id) {
+      setStops([])
+      setLoading(false)
+      return
+    }
+    const ctrl = new AbortController()
+    setLoading(true)
+    fetchBusRouteStops(id, ctrl.signal)
+      .then((list) => {
+        setStops(list)
+        setLoading(false)
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        setStops([])
+        setLoading(false)
+      })
+    return () => ctrl.abort()
+  }, [lineId, active])
+
+  return { stops, loading }
+}
+
+/* ---------------------------------------------------------------- 작은 UI */
+
+function StopSearchResults({
+  search,
+  onPick,
+}: {
+  search: ReturnType<typeof useStopSearch>
+  onPick: (stop: StopSearchResult) => void
+}) {
+  return (
+    <div className="search-results" aria-live="polite">
+      {search.searching && <p className="search-msg">정류장을 찾는 중…</p>}
+      {search.message && <p className="search-msg">{search.message}</p>}
+      {search.results.length > 0 && (
+        <ul className="search-list">
+          {search.results.slice(0, 8).map((s) => (
+            <li key={`${s.id}-${s.name}-${s.arsNo}`}>
+              <button type="button" className="search-item" onClick={() => onPick(s)}>
+                <strong>{s.name}</strong>
+                <span>
+                  {s.arsNo ? `정류소 ${s.arsNo}` : '정류소 번호 없음'}
+                  {s.type ? ` · ${s.type}` : ''}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function RouteChips({
+  routes,
+  selectedLineId,
+  selectedBusNo,
+  loading,
+  message,
+  label,
+  onPick,
+}: {
+  routes: StopRoute[]
+  selectedLineId: string
+  selectedBusNo: string
+  loading: boolean
+  message: string | null
+  label: string
+  onPick: (route: StopRoute) => void
+}) {
+  if (loading) return <p className="search-msg">이 정류장을 지나는 버스를 찾는 중…</p>
+  if (message) return <p className="search-msg">{message}</p>
+  if (routes.length === 0) return null
+  return (
+    <div className="route-chips" role="group" aria-label={label}>
+      {routes.map((r) => {
+        const selected =
+          selectedLineId.trim() !== ''
+            ? r.lineId === selectedLineId
+            : selectedBusNo.trim() !== '' && lineMatches(r.routeNo, selectedBusNo)
+        return (
+          <button
+            key={`${r.routeNo}-${r.lineId}`}
+            type="button"
+            className={`route-chip ${selected ? 'is-selected' : ''}`}
+            aria-pressed={selected}
+            onClick={() => onPick(r)}
+          >
+            <strong>{r.routeNo}번</strong>
+            {r.min1 !== null && <small>{minutesText(r.min1)}</small>}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/* ---------------------------------------------------------------- 시트 */
+
 export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, onSelect }: RouteSheetProps) {
   const [view, setView] = useState<View>({ mode: 'list' })
   const [errors, setErrors] = useState<string[]>([])
   const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null)
 
-  const [searchQuery, setSearchQuery] = useState('')
-  const [results, setResults] = useState<StopSearchResult[]>([])
-  const [searching, setSearching] = useState(false)
-  const [searchMessage, setSearchMessage] = useState<string | null>(null)
+  const editing = open && view.mode === 'edit'
+  const draft = view.mode === 'edit' ? view.draft : null
+  const mode: TransferMode = draft ? routeTransferMode(draft) : 'none'
+
+  const originSearch = useStopSearch(editing)
+  const transferSearch = useStopSearch(editing && mode === 'bus')
+  const subwaySearch = useSubwaySearch(editing && mode === 'subway')
+
+  const originRoutes = useStopRoutes(draft?.busStopId ?? '', editing)
+  const transferRoutes = useStopRoutes(draft?.transferStopId ?? '', editing && mode === 'bus')
+  const busRouteStops = useRouteStops(draft?.lineId ?? '', editing && mode !== 'subway')
+  const transferBusRouteStops = useRouteStops(draft?.transferBusLineId ?? '', editing && mode === 'bus')
+  // 도착 정류장은 도착에 쓸 버스 노선 위에서 고른다 (직통: 첫 버스, 버스 환승: 두 번째 버스)
+  const destStopsForSearch = mode === 'bus' ? transferBusRouteStops.stops : busRouteStops.stops
+  const destStopsLoading = mode === 'bus' ? transferBusRouteStops.loading : busRouteStops.loading
+  const destStopSearch = useStopSearch(editing && mode !== 'subway' && destStopsForSearch.length === 0)
+
+  const resetSearches = useCallback(() => {
+    originSearch.reset()
+    transferSearch.reset()
+    subwaySearch.reset()
+    destStopSearch.reset()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [originSearch.reset, transferSearch.reset, subwaySearch.reset, destStopSearch.reset])
 
   useEffect(() => {
     if (!open) return
     setView({ mode: 'list' })
     setErrors([])
     setArmedDeleteId(null)
-    setSearchQuery('')
-    setResults([])
-    setSearchMessage(null)
-  }, [open])
+    resetSearches()
+  }, [open, resetSearches])
 
   useEffect(() => {
     if (!open) return
@@ -45,103 +324,205 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
-  // 정류장 검색 (입력 350ms 디바운스)
-  const editing = view.mode === 'edit'
+  const patch = useCallback((partial: Partial<CommuteRoute>) => {
+    setView((prev) => (prev.mode === 'edit' ? { ...prev, draft: { ...prev.draft, ...partial } } : prev))
+  }, [])
+
+  // 노선 번호를 직접 입력했는데 그 정류장에 그 노선이 있으면 노선 ID 를 자동으로 채운다.
+  const draftBusNo = draft?.busNo ?? ''
+  const draftLineId = draft?.lineId ?? ''
   useEffect(() => {
-    if (!open || !editing) return
-    const q = searchQuery.trim()
-    if (q.length < 2) {
-      setResults([])
-      setSearching(false)
-      setSearchMessage(null)
-      return
+    if (!editing || !draftBusNo.trim()) return
+    const hit = originRoutes.routes.find((r) => lineMatches(r.routeNo, draftBusNo))
+    if (!hit?.lineId) return
+    const current = originRoutes.routes.find((r) => r.lineId === draftLineId)
+    const stale = !draftLineId.trim() || (current !== undefined && !lineMatches(current.routeNo, draftBusNo))
+    if (stale && hit.lineId !== draftLineId) {
+      patch({ lineId: hit.lineId, ...EMPTY_DEST })
     }
-    const ctrl = new AbortController()
-    setSearching(true)
-    setSearchMessage(null)
-    const timer = window.setTimeout(async () => {
-      try {
-        const stops = await fetchStops(q, ctrl.signal)
-        setResults(stops)
-        setSearching(false)
-        if (stops.length === 0) setSearchMessage('검색 결과가 없어요. 정류장 이름과 ID를 직접 입력할 수 있어요.')
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return
-        setResults([])
-        setSearching(false)
-        if (err instanceof TransitApiError && err.kind === 'missing_api_key') {
-          setSearchMessage('정류장 검색 서버(API 키)가 준비 중이에요. 정류장 이름과 ID·arsno 를 직접 입력할 수 있어요.')
-        } else {
-          setSearchMessage('정류장 검색에 실패했어요. 정류장 이름과 ID를 직접 입력할 수 있어요.')
-        }
-      }
-    }, 350)
-    return () => {
-      window.clearTimeout(timer)
-      ctrl.abort()
+  }, [editing, draftBusNo, draftLineId, originRoutes.routes, patch])
+
+  const draftTransferBusNo = draft?.transferBusNo ?? ''
+  const draftTransferBusLineId = draft?.transferBusLineId ?? ''
+  useEffect(() => {
+    if (!editing || mode !== 'bus' || !draftTransferBusNo.trim()) return
+    const hit = transferRoutes.routes.find((r) => lineMatches(r.routeNo, draftTransferBusNo))
+    if (!hit?.lineId) return
+    const current = transferRoutes.routes.find((r) => r.lineId === draftTransferBusLineId)
+    const stale =
+      !draftTransferBusLineId.trim() || (current !== undefined && !lineMatches(current.routeNo, draftTransferBusNo))
+    if (stale && hit.lineId !== draftTransferBusLineId) {
+      patch({ transferBusLineId: hit.lineId, ...EMPTY_DEST })
     }
-  }, [open, editing, searchQuery])
+  }, [editing, mode, draftTransferBusNo, draftTransferBusLineId, transferRoutes.routes, patch])
 
   if (!open) return null
 
   const startAdd = () => {
     setErrors([])
-    setSearchQuery('')
-    setResults([])
-    setSearchMessage(null)
+    resetSearches()
     setView({ mode: 'edit', draft: createEmptyRoute(), isNew: true })
   }
 
   const startEdit = (route: CommuteRoute) => {
     setErrors([])
-    setSearchQuery('')
-    setResults([])
-    setSearchMessage(null)
+    resetSearches()
     setView({ mode: 'edit', draft: { ...route }, isNew: false })
-  }
-
-  const patch = (partial: Partial<CommuteRoute>) => {
-    setView((prev) => (prev.mode === 'edit' ? { ...prev, draft: { ...prev.draft, ...partial } } : prev))
   }
 
   const handleSave = () => {
     if (view.mode !== 'edit') return
-    const draft: CommuteRoute = {
-      ...view.draft,
-      walkMinutes: Number(view.draft.walkMinutes),
+    const raw = view.draft
+    const draftForCheck: CommuteRoute = {
+      ...raw,
+      walkMinutes: Number(raw.walkMinutes),
+      busRideMinutes: raw.busRideMinutes === null ? null : Number(raw.busRideMinutes),
     }
-    const found = validateRouteDraft(draft)
+    const found = validateRouteDraft(draftForCheck)
     if (found.length) {
       setErrors(found)
       return
     }
+    const walk = Number.isFinite(draftForCheck.walkMinutes) ? Math.max(0, Math.min(30, Math.round(draftForCheck.walkMinutes))) : 0
+    const ride =
+      draftForCheck.busRideMinutes === null || !Number.isFinite(draftForCheck.busRideMinutes)
+        ? null
+        : Math.round(draftForCheck.busRideMinutes * 10) / 10
     const cleaned: CommuteRoute = {
-      ...draft,
-      name: draft.name.trim() || `${draft.busStopName} → ${draft.destination}`,
-      busStopName: draft.busStopName.trim(),
-      busNo: draft.busNo.trim(),
-      subwayStationName: draft.subwayStationName.trim(),
-      destination: draft.destination.trim(),
-      direction: draft.direction.trim(),
-      transferStopName: draft.transferStopName.trim(),
-      subwayLine: draft.subwayLine.trim() || '1호선',
-      walkMinutes: Math.max(0, Math.round(draft.walkMinutes)),
+      ...draftForCheck,
+      name: raw.name.trim() || `${raw.busStopName.trim()} ${raw.busNo.trim()} → ${raw.destination.trim()}`,
+      transferMode: routeTransferMode(draftForCheck),
+      busStopName: raw.busStopName.trim(),
+      busNo: raw.busNo.trim(),
+      subwayStationName: raw.subwayStationName.trim(),
+      destination: raw.destination.trim(),
+      direction: raw.direction.trim(),
+      transferStopName: raw.transferStopName.trim(),
+      transferBusNo: raw.transferBusNo.trim(),
+      subwayLine: raw.subwayLine.trim() || '1호선',
+      walkMinutes: walk,
+      destStopName: raw.destStopName.trim(),
+      busRideMinutes: ride,
     }
     onSave(cleaned, view.isNew)
     setErrors([])
     setView({ mode: 'list' })
   }
 
-  const pickStop = (stop: StopSearchResult) => {
+  /* ---------- 고르기 동작 ---------- */
+
+  const pickOriginStop = (stop: StopSearchResult) => {
+    if (!draft) return
+    const changed = draft.busStopId !== stop.id
+    const hit = originRoutes.routes.find((r) => lineMatches(r.routeNo, draft.busNo))
+    const nextLineId = hit?.lineId ?? (changed ? '' : draft.lineId)
+    const lineChanged = nextLineId !== draft.lineId
     patch({
       busStopName: stop.name,
       busStopId: stop.id,
       arsNo: stop.arsNo,
+      lineId: nextLineId,
+      ...(changed || lineChanged ? EMPTY_DEST : {}),
     })
-    setSearchQuery('')
-    setResults([])
-    setSearchMessage(`'${stop.name}' 정류장을 선택했어요.${stop.arsNo ? ` (arsno ${stop.arsNo})` : ''}`)
+    originSearch.reset()
   }
+
+  const pickOriginBus = (route: StopRoute) => {
+    if (!draft) return
+    const lineChanged = route.lineId !== draft.lineId
+    patch({
+      busNo: route.routeNo,
+      lineId: route.lineId,
+      ...(lineChanged ? EMPTY_DEST : {}),
+    })
+  }
+
+  const onBusNoChange = (value: string) => {
+    if (!draft) return
+    const hit = originRoutes.routes.find((r) => lineMatches(r.routeNo, value))
+    const same = normalizeLineNo(value) === normalizeLineNo(draft.busNo)
+    const nextLineId = hit ? hit.lineId : same ? draft.lineId : ''
+    const lineChanged = nextLineId !== draft.lineId
+    patch({ busNo: value, lineId: nextLineId, ...(lineChanged ? EMPTY_DEST : {}) })
+  }
+
+  const pickTransferStop = (stop: StopSearchResult) => {
+    if (!draft) return
+    const hadSecondLine = draft.transferBusLineId.trim() !== ''
+    patch({
+      transferStopName: stop.name,
+      transferStopId: stop.id,
+      transferStopArsNo: stop.arsNo,
+      transferBusLineId: '',
+      ...(hadSecondLine ? EMPTY_DEST : {}),
+    })
+    transferSearch.reset()
+  }
+
+  const pickTransferBus = (route: StopRoute) => {
+    if (!draft) return
+    const lineChanged = route.lineId !== draft.transferBusLineId
+    patch({
+      transferBusNo: route.routeNo,
+      transferBusLineId: route.lineId,
+      ...(lineChanged ? EMPTY_DEST : {}),
+    })
+  }
+
+  const onTransferBusNoChange = (value: string) => {
+    if (!draft) return
+    const hit = transferRoutes.routes.find((r) => lineMatches(r.routeNo, value))
+    const same = normalizeLineNo(value) === normalizeLineNo(draft.transferBusNo)
+    const nextLineId = hit ? hit.lineId : same ? draft.transferBusLineId : ''
+    const lineChanged = nextLineId !== draft.transferBusLineId
+    patch({ transferBusNo: value, transferBusLineId: nextLineId, ...(lineChanged ? EMPTY_DEST : {}) })
+  }
+
+  const pickSubwayStation = (station: SubwayStation) => {
+    const name = station.name.endsWith('역') ? station.name : `${station.name}역`
+    patch({
+      subwayStationName: name,
+      scode: station.scode,
+      subwayLine: subwayLineLabel(station.line) || draft?.subwayLine || '1호선',
+    })
+    subwaySearch.reset()
+  }
+
+  const pickDestStop = (stop: { id: string; name: string; arsNo: string }) => {
+    if (!draft) return
+    patch({
+      destStopName: stop.name,
+      destStopId: stop.id,
+      destStopArsNo: stop.arsNo,
+      destination: draft.destination.trim() ? draft.destination : stop.name,
+    })
+    destStopSearch.reset()
+  }
+
+  /* ---------- 도착 정류장 검색 결과 ---------- */
+
+  const destQuery = destStopSearch.query.trim()
+  const destFromStopId = draft ? (mode === 'bus' ? draft.transferStopId : draft.busStopId) : ''
+  const originOrder = draft
+    ? (destStopsForSearch.find((s) => s.id === destFromStopId)?.order ?? null)
+    : null
+  const destRouteMatches =
+    draft && destQuery.length >= 1 && destStopsForSearch.length > 0
+      ? destStopsForSearch
+          .filter((s) => s.name.toLowerCase().includes(destQuery.toLowerCase()) || (s.arsNo !== '' && s.arsNo.includes(destQuery)))
+          .slice(0, 8)
+      : []
+
+  const originStopsBetween =
+    draft && draft.busStopId && draft.destStopId
+      ? stopsBetween(busRouteStops.stops, draft.busStopId, draft.destStopId)
+      : null
+  const transferStopsBetween =
+    draft && draft.transferStopId && draft.destStopId
+      ? stopsBetween(transferBusRouteStops.stops, draft.transferStopId, draft.destStopId)
+      : null
+
+  const modeLabel = (m: TransferMode) => (m === 'none' ? '환승 없음' : m === 'subway' ? '지하철 환승' : '버스 환승')
 
   return (
     <div className="sheet-overlay" onClick={onClose}>
@@ -155,7 +536,11 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
         <header className="sheet__head">
           <div>
             <h2>{view.mode === 'list' ? '내 루트 관리' : view.isNew ? '새 루트 추가' : '루트 수정'}</h2>
-            <p>{view.mode === 'list' ? '출퇴근 루트를 탭으로 바꿔 쓸 수 있어요.' : '출발 정류장부터 최종 도착지까지 입력하세요.'}</p>
+            <p>
+              {view.mode === 'list'
+                ? '출퇴근 루트를 탭으로 바꿔 쓸 수 있어요.'
+                : '① 출발 → ② 환승(선택) → ③ 도착 순서로 편하게 입력하세요.'}
+            </p>
           </div>
           <button type="button" className="sheet__close" onClick={onClose} aria-label="닫기">
             ✕
@@ -174,11 +559,9 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                         <div className="route-item__name">
                           {r.name}
                           {active && <span className="tag tag--active">사용 중</span>}
+                          <span className="tag tag--mode">{modeLabel(routeTransferMode(r))}</span>
                         </div>
-                        <div className="route-item__summary">
-                          {r.busStopName} {r.busNo} → {r.transferStopName || '환승'} 도보 {r.walkMinutes}분 → {r.subwayLine}{' '}
-                          {r.subwayStationName} → {r.destination}
-                        </div>
+                        <div className="route-item__summary">{routeSummary(r)}</div>
                       </div>
                       <div className="route-item__actions">
                         {!active && (
@@ -235,7 +618,7 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
               }}
             >
               <label className="field">
-                <span className="field__label">루트 이름</span>
+                <span className="field__label">루트 이름 (비워 두면 자동)</span>
                 <input
                   type="text"
                   value={view.draft.name}
@@ -244,135 +627,295 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                 />
               </label>
 
-              <div className="field">
-                <span className="field__label">출발 정류장 검색</span>
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="정류장 이름 입력 (예: 영도구청)"
-                  aria-label="출발 정류장 검색"
-                />
-                <div className="search-results" aria-live="polite">
-                  {searching && <p className="search-msg">정류장을 찾는 중…</p>}
-                  {searchMessage && <p className="search-msg">{searchMessage}</p>}
-                  {results.length > 0 && (
-                    <ul className="search-list">
-                      {results.slice(0, 8).map((s) => (
-                        <li key={`${s.id}-${s.name}-${s.arsNo}`}>
-                          <button type="button" className="search-item" onClick={() => pickStop(s)}>
-                            <strong>{s.name}</strong>
-                            <span>
-                              ID {s.id || '—'}
-                              {s.arsNo ? ` · arsno ${s.arsNo}` : ''}
-                            </span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+              {/* ① 출발 */}
+              <section className="route-step" aria-label="출발">
+                <h3 className="route-step__title">
+                  <span className="route-step__num">1</span> 출발
+                </h3>
+                <div className="field">
+                  <span className="field__label">출발 정류장 검색</span>
+                  <input
+                    type="search"
+                    value={originSearch.query}
+                    onChange={(e) => originSearch.setQuery(e.target.value)}
+                    placeholder="정류장 이름 입력 (예: 영도구청)"
+                    aria-label="출발 정류장 검색"
+                  />
+                  <StopSearchResults search={originSearch} onPick={pickOriginStop} />
                 </div>
-              </div>
 
-              <div className="field-grid">
-                <label className="field">
-                  <span className="field__label">출발 정류장 이름 *</span>
-                  <input
-                    type="text"
-                    value={view.draft.busStopName}
-                    onChange={(e) => patch({ busStopName: e.target.value })}
-                    placeholder="영도구청"
-                  />
-                </label>
-                <label className="field">
-                  <span className="field__label">버스 노선 번호 *</span>
-                  <input
-                    type="text"
-                    value={view.draft.busNo}
-                    onChange={(e) => patch({ busNo: e.target.value })}
-                    placeholder="88-1"
-                  />
-                </label>
-              </div>
+                <div className="field-grid">
+                  <label className="field">
+                    <span className="field__label">출발 정류장 이름 *</span>
+                    <input
+                      type="text"
+                      value={view.draft.busStopName}
+                      onChange={(e) => patch({ busStopName: e.target.value })}
+                      placeholder="영도구청"
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field__label">버스 노선 번호 *</span>
+                    <input
+                      type="text"
+                      value={view.draft.busNo}
+                      onChange={(e) => onBusNoChange(e.target.value)}
+                      placeholder="88-1"
+                    />
+                  </label>
+                </div>
 
-              <div className="field-grid">
-                <label className="field">
-                  <span className="field__label">정류장 ID (bstopid)</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={view.draft.busStopId}
-                    onChange={(e) => patch({ busStopId: e.target.value })}
-                    placeholder="170990201"
-                  />
-                </label>
-                <label className="field">
-                  <span className="field__label">정류소 번호 (arsno)</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={view.draft.arsNo}
-                    onChange={(e) => patch({ arsNo: e.target.value })}
-                    placeholder="04073"
-                  />
-                </label>
-              </div>
+                {view.draft.busStopId && (
+                  <p className="picked-line">
+                    ✓ {view.draft.busStopName}
+                    {view.draft.arsNo ? ` · 정류소 ${view.draft.arsNo}` : ''} 선택됨
+                  </p>
+                )}
+                <RouteChips
+                  routes={originRoutes.routes}
+                  selectedLineId={view.draft.lineId}
+                  selectedBusNo={view.draft.busNo}
+                  loading={originRoutes.loading}
+                  message={originRoutes.message}
+                  label="이 정류장을 지나는 버스"
+                  onPick={pickOriginBus}
+                />
+              </section>
 
-              <div className="field-grid">
-                <label className="field">
-                  <span className="field__label">환승 하차 정류장</span>
-                  <input
-                    type="text"
-                    value={view.draft.transferStopName}
-                    onChange={(e) => patch({ transferStopName: e.target.value })}
-                    placeholder="중앙동"
-                  />
-                </label>
-                <label className="field">
-                  <span className="field__label">환승 도보 시간(분)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={30}
-                    inputMode="numeric"
-                    value={Number.isFinite(view.draft.walkMinutes) ? view.draft.walkMinutes : 0}
-                    onChange={(e) => patch({ walkMinutes: e.target.value === '' ? 0 : Number(e.target.value) })}
-                    placeholder="3"
-                  />
-                </label>
-              </div>
+              {/* ② 환승 */}
+              <section className="route-step" aria-label="환승">
+                <h3 className="route-step__title">
+                  <span className="route-step__num">2</span> 환승 <span className="route-step__optional">(선택)</span>
+                </h3>
+                <div className="segmented" role="radiogroup" aria-label="환승 방식">
+                  {(
+                    [
+                      ['none', '환승 없음 (직통)'],
+                      ['subway', '지하철 환승'],
+                      ['bus', '버스 환승'],
+                    ] as [TransferMode, string][]
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={mode === value}
+                      className={`segmented__item ${mode === value ? 'is-active' : ''}`}
+                      onClick={() => patch({ transferMode: value })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
 
-              <div className="field-grid">
-                <label className="field">
-                  <span className="field__label">환승 지하철역 *</span>
-                  <input
-                    type="text"
-                    value={view.draft.subwayStationName}
-                    onChange={(e) => patch({ subwayStationName: e.target.value })}
-                    placeholder="중앙역"
-                  />
-                </label>
-                <label className="field">
-                  <span className="field__label">지하철 노선</span>
-                  <input
-                    type="text"
-                    value={view.draft.subwayLine}
-                    onChange={(e) => patch({ subwayLine: e.target.value })}
-                    placeholder="1호선"
-                  />
-                </label>
-              </div>
+                {mode === 'none' && (
+                  <p className="route-step__note">버스 한 번으로 도착해요. 환승 입력 없이 그대로 저장할 수 있어요.</p>
+                )}
 
-              <div className="field-grid">
-                <label className="field">
-                  <span className="field__label">방면</span>
-                  <input
-                    type="text"
-                    value={view.draft.direction}
-                    onChange={(e) => patch({ direction: e.target.value })}
-                    placeholder="양산·노포 방면"
-                  />
-                </label>
+                {mode === 'subway' && (
+                  <>
+                    <div className="field-grid">
+                      <label className="field">
+                        <span className="field__label">환승 하차 정류장</span>
+                        <input
+                          type="text"
+                          value={view.draft.transferStopName}
+                          onChange={(e) => patch({ transferStopName: e.target.value })}
+                          placeholder="중앙동"
+                        />
+                      </label>
+                      <label className="field">
+                        <span className="field__label">환승 도보 시간(분)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={30}
+                          inputMode="numeric"
+                          value={Number.isFinite(view.draft.walkMinutes) ? view.draft.walkMinutes : 0}
+                          onChange={(e) => patch({ walkMinutes: e.target.value === '' ? 0 : Number(e.target.value) })}
+                          placeholder="3"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="field">
+                      <span className="field__label">환승 지하철역 검색</span>
+                      <input
+                        type="search"
+                        value={subwaySearch.query}
+                        onChange={(e) => subwaySearch.setQuery(e.target.value)}
+                        placeholder="역 이름 입력 (예: 중앙)"
+                        aria-label="환승 지하철역 검색"
+                      />
+                      <div className="search-results" aria-live="polite">
+                        {subwaySearch.searching && <p className="search-msg">역을 찾는 중…</p>}
+                        {subwaySearch.message && <p className="search-msg">{subwaySearch.message}</p>}
+                        {subwaySearch.results.length > 0 && (
+                          <ul className="search-list">
+                            {subwaySearch.results.map((s) => (
+                              <li key={s.scode}>
+                                <button type="button" className="search-item" onClick={() => pickSubwayStation(s)}>
+                                  <strong>{s.name.endsWith('역') ? s.name : `${s.name}역`}</strong>
+                                  <span>{subwayLineLabel(s.line) || '노선 정보 없음'}</span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="field-grid">
+                      <label className="field">
+                        <span className="field__label">환승 지하철역 *</span>
+                        <input
+                          type="text"
+                          value={view.draft.subwayStationName}
+                          onChange={(e) => patch({ subwayStationName: e.target.value })}
+                          placeholder="중앙역"
+                        />
+                      </label>
+                      <label className="field">
+                        <span className="field__label">지하철 노선</span>
+                        <input
+                          type="text"
+                          value={view.draft.subwayLine}
+                          onChange={(e) => patch({ subwayLine: e.target.value })}
+                          placeholder="1호선"
+                        />
+                      </label>
+                    </div>
+
+                    <label className="field">
+                      <span className="field__label">방면</span>
+                      <input
+                        type="text"
+                        value={view.draft.direction}
+                        onChange={(e) => patch({ direction: e.target.value })}
+                        placeholder="양산·노포 방면"
+                      />
+                    </label>
+                  </>
+                )}
+
+                {mode === 'bus' && (
+                  <>
+                    <div className="field">
+                      <span className="field__label">환승 정류장 검색</span>
+                      <input
+                        type="search"
+                        value={transferSearch.query}
+                        onChange={(e) => transferSearch.setQuery(e.target.value)}
+                        placeholder="환승할 정류장 이름 입력 (예: 서면)"
+                        aria-label="환승 정류장 검색"
+                      />
+                      <StopSearchResults search={transferSearch} onPick={pickTransferStop} />
+                    </div>
+
+                    <div className="field-grid">
+                      <label className="field">
+                        <span className="field__label">환승 정류장 *</span>
+                        <input
+                          type="text"
+                          value={view.draft.transferStopName}
+                          onChange={(e) => patch({ transferStopName: e.target.value })}
+                          placeholder="중앙동"
+                        />
+                      </label>
+                      <label className="field">
+                        <span className="field__label">환승 버스 노선 번호 *</span>
+                        <input
+                          type="text"
+                          value={view.draft.transferBusNo}
+                          onChange={(e) => onTransferBusNoChange(e.target.value)}
+                          placeholder="예: 101"
+                        />
+                      </label>
+                    </div>
+
+                    <RouteChips
+                      routes={transferRoutes.routes}
+                      selectedLineId={view.draft.transferBusLineId}
+                      selectedBusNo={view.draft.transferBusNo}
+                      loading={transferRoutes.loading}
+                      message={transferRoutes.message}
+                      label="환승 정류장을 지나는 버스"
+                      onPick={pickTransferBus}
+                    />
+
+                    <label className="field">
+                      <span className="field__label">환승 도보·대기 시간(분)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        inputMode="numeric"
+                        value={Number.isFinite(view.draft.walkMinutes) ? view.draft.walkMinutes : 0}
+                        onChange={(e) => patch({ walkMinutes: e.target.value === '' ? 0 : Number(e.target.value) })}
+                        placeholder="3"
+                      />
+                    </label>
+                  </>
+                )}
+              </section>
+
+              {/* ③ 도착 */}
+              <section className="route-step" aria-label="도착">
+                <h3 className="route-step__title">
+                  <span className="route-step__num">3</span> 도착
+                </h3>
+
+                {mode !== 'subway' && (
+                  <div className="field">
+                    <span className="field__label">도착 정류장 찾기 (선택)</span>
+                    <input
+                      type="search"
+                      value={destStopSearch.query}
+                      onChange={(e) => destStopSearch.setQuery(e.target.value)}
+                      placeholder={destStopsForSearch.length > 0 ? '이 노선의 정류장 이름 입력 (예: 사상)' : '정류장 이름 입력 (예: 사상)'}
+                      aria-label="도착 정류장 검색"
+                    />
+                    {destStopsForSearch.length > 0 ? (
+                      <div className="search-results" aria-live="polite">
+                        {destStopSearch.message && <p className="search-msg">{destStopSearch.message}</p>}
+                        {destRouteMatches.length > 0 && (
+                          <ul className="search-list">
+                            {destRouteMatches.map((s) => {
+                              const diff = originOrder !== null && s.order !== null ? s.order - originOrder : null
+                              return (
+                                <li key={`${s.order ?? ''}-${s.id}-${s.name}`}>
+                                  <button
+                                    type="button"
+                                    className="search-item"
+                                    onClick={() => pickDestStop({ id: s.id, name: s.name, arsNo: s.arsNo })}
+                                  >
+                                    <strong>{s.name}</strong>
+                                    <span>
+                                      {s.arsNo ? `정류소 ${s.arsNo}` : '정류소 번호 없음'}
+                                      {diff !== null && diff > 0 ? ` · 출발에서 ${diff}정거장` : ''}
+                                    </span>
+                                  </button>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    ) : (
+                      <StopSearchResults search={destStopSearch} onPick={pickDestStop} />
+                    )}
+                    {view.draft.destStopId && (
+                      <p className="picked-line">
+                        ✓ 도착 정류장: {view.draft.destStopName}
+                        {view.draft.destStopArsNo ? ` · 정류소 ${view.draft.destStopArsNo}` : ''}
+                        {mode === 'none' && originStopsBetween !== null ? ` · 출발에서 ${originStopsBetween}정거장` : ''}
+                        {mode === 'bus' && transferStopsBetween !== null ? ` · 환승 정류장에서 ${transferStopsBetween}정거장` : ''}
+                      </p>
+                    )}
+                    {destStopsLoading && <p className="search-msg">노선의 정류장 순서를 불러오는 중…</p>}
+                  </div>
+                )}
+
                 <label className="field">
                   <span className="field__label">최종 도착지 *</span>
                   <input
@@ -382,29 +925,105 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                     placeholder="양산"
                   />
                 </label>
-              </div>
 
-              <div className="field-grid">
-                <label className="field">
-                  <span className="field__label">지하철 역 코드 (scode)</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={view.draft.scode}
-                    onChange={(e) => patch({ scode: e.target.value })}
-                    placeholder="112"
-                  />
-                </label>
-                <label className="field">
-                  <span className="field__label">노선 ID (lineid)</span>
-                  <input
-                    type="text"
-                    value={view.draft.lineId}
-                    onChange={(e) => patch({ lineId: e.target.value })}
-                    placeholder="5200088100"
-                  />
-                </label>
-              </div>
+                {mode !== 'subway' && (
+                  <label className="field">
+                    <span className="field__label">버스 소요 시간(분, 선택 — 비우면 정거장 수로 어림)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      inputMode="numeric"
+                      value={view.draft.busRideMinutes ?? ''}
+                      onChange={(e) => patch({ busRideMinutes: e.target.value === '' ? null : Number(e.target.value) })}
+                      placeholder="예: 45"
+                    />
+                  </label>
+                )}
+              </section>
+
+              <details className="advanced">
+                <summary>고급 코드 보기 (정류장 ID · 정류소 번호 · 역 코드 · 노선 ID)</summary>
+                <div className="advanced__body">
+                  <div className="field-grid">
+                    <label className="field">
+                      <span className="field__label">정류장 ID (bstopid)</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={view.draft.busStopId}
+                        onChange={(e) => patch({ busStopId: e.target.value })}
+                        placeholder="170990201"
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field__label">정류소 번호 (arsno)</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={view.draft.arsNo}
+                        onChange={(e) => patch({ arsNo: e.target.value })}
+                        placeholder="04073"
+                      />
+                    </label>
+                  </div>
+                  <div className="field-grid">
+                    <label className="field">
+                      <span className="field__label">환승 정류장 ID</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={view.draft.transferStopId}
+                        onChange={(e) => patch({ transferStopId: e.target.value })}
+                        placeholder="510130000"
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field__label">도착 정류장 ID</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={view.draft.destStopId}
+                        onChange={(e) => patch({ destStopId: e.target.value })}
+                        placeholder="514170000"
+                      />
+                    </label>
+                  </div>
+                  <div className="field-grid">
+                    <label className="field">
+                      <span className="field__label">지하철 역 코드 (scode)</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={view.draft.scode}
+                        onChange={(e) => patch({ scode: e.target.value })}
+                        placeholder="112"
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field__label">노선 ID (lineid)</span>
+                      <input
+                        type="text"
+                        value={view.draft.lineId}
+                        onChange={(e) => patch({ lineId: e.target.value })}
+                        placeholder="5200088100"
+                      />
+                    </label>
+                  </div>
+                  <label className="field">
+                    <span className="field__label">환승 버스 노선 ID</span>
+                    <input
+                      type="text"
+                      value={view.draft.transferBusLineId}
+                      onChange={(e) => patch({ transferBusLineId: e.target.value })}
+                      placeholder="환승 버스 노선 ID"
+                    />
+                  </label>
+                  <p className="search-msg">
+                    정류장·노선·역을 검색해서 고르면 자동으로 채워집니다. 직접 고칠 때만 열어 보세요.
+                  </p>
+                </div>
+              </details>
 
               {errors.length > 0 && (
                 <ul className="form-errors" role="alert">

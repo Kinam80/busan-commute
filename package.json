@@ -1,7 +1,7 @@
 {
   "name": "busan-commute",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "부산 출퇴근 고정 루트 원클릭 실시간 대중교통(버스+지하철) 도착·도착 예정 시각 PWA",
   "scripts": {

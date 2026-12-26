@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { arrivalsParams, commuteParams, directionParam, fetchCommute, subwayParams } from './api'
-import { DEFAULT_ROUTE } from './routes'
+import { arrivalsParams, commuteParams, directionParam, fetchCommute, fetchStopRoutes, fetchSubwayStations, subwayParams } from './api'
+import { DEFAULT_ROUTE, createEmptyRoute } from './routes'
 import { TransitApiError } from '../types'
 
 function jsonResponse(body: unknown, status = 200) {
@@ -128,5 +128,162 @@ describe('fetchCommute', () => {
       }),
     )
     await expect(fetchCommute(DEFAULT_ROUTE)).rejects.toMatchObject({ kind: 'network' })
+  })
+})
+
+const DIRECT_ROUTE = {
+  ...createEmptyRoute(),
+  id: 'direct-8',
+  name: '직통 8번 · 영도구청 → 사상',
+  busStopName: '영도구청',
+  busStopId: '170990201',
+  arsNo: '04073',
+  busNo: '8',
+  lineId: '5200008000',
+  transferMode: 'none' as const,
+  destination: '사상',
+  destStopName: '서부시외버스터미널(사상역)',
+  destStopId: '514170000',
+  destStopArsNo: '15290',
+}
+
+describe('fetchCommute — 직통 버스 환승 방식 분기', () => {
+  it('transferMode none 이면 /commute 없이 도착정보 + 노선 정류소 순서만 조회한다', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/transit/bus/arrivals')) {
+        return jsonResponse({
+          ok: true,
+          arrivals: [
+            { route_no: '8', lineid: '5200008000', min1: 5, station1: 4, car_no1: '1234', low_plate1: false, stop_order: 13 },
+            { route_no: '30', lineid: '5200030000', min1: 7, station1: 6 },
+          ],
+        })
+      }
+      if (url.includes('/api/transit/bus/route')) {
+        return jsonResponse({
+          ok: true,
+          stops: [
+            { order: 13, bstopid: '170990201', arsno: '04073', name: '영도구청' },
+            { order: 44, bstopid: '514170000', arsno: '15290', name: '서부시외버스터미널(사상역)' },
+          ],
+        })
+      }
+      return jsonResponse({ ok: false, error: 'not_found' }, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const data = await fetchCommute(DIRECT_ROUTE)
+    expect(data.mode).toBe('none')
+    expect(data.bus.arrivals).toHaveLength(1)
+    expect(data.bus.arrivals[0]).toMatchObject({ lineNo: '8', min1: 5, station1: 4 })
+    expect(data.plan.busRideSource).toBe('stops')
+    expect(data.plan.busStops).toBe(31)
+    expect(data.plan.busRideMinutes).toBe(49.1)
+    expect(data.plan.arriveAt).toMatch(/^\d{2}:\d{2}$/)
+    expect(data.subway.trains).toHaveLength(0)
+
+    const urls = (fetchMock.mock.calls as unknown[][]).map((c) => String(c[0]))
+    expect(urls.some((u) => u.includes('/api/transit/commute'))).toBe(false)
+    expect(urls.some((u) => u.includes('/api/transit/subway/next'))).toBe(false)
+    expect(urls.find((u) => u.includes('/api/transit/bus/route')) ?? '').toContain('lineid=5200008000')
+  })
+
+  it('직통에서 소요 시간을 입력했으면 정거장 수 대신 그 값을 쓴다', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/transit/bus/arrivals')) {
+        return jsonResponse({ ok: true, arrivals: [{ route_no: '8', lineid: '5200008000', min1: 5, station1: 4 }] })
+      }
+      return jsonResponse({ ok: true, stops: [] })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const data = await fetchCommute({ ...DIRECT_ROUTE, busRideMinutes: 40 })
+    expect(data.plan.busRideSource).toBe('given')
+    expect(data.plan.busRideMinutes).toBe(40)
+    expect(data.plan.totalMinutes).toBe(45)
+  })
+
+  it('직통 루트에서 실시간 도착정보 호출이 실패하면 오류를 숨기지 않는다', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ok: false, error: 'missing_api_key', message: '키 없음' }, 503)))
+    await expect(fetchCommute(DIRECT_ROUTE)).rejects.toMatchObject({ kind: 'missing_api_key' })
+  })
+
+  it('transferMode bus 면 출발 정류장과 환승 정류장의 도착정보를 함께 조회한다', async () => {
+    const busRoute = {
+      ...createEmptyRoute(),
+      id: 'bus-transfer',
+      busStopName: '영도구청',
+      busStopId: '170990201',
+      arsNo: '04073',
+      busNo: '8',
+      lineId: '5200008000',
+      transferMode: 'bus' as const,
+      transferStopName: '서면',
+      transferStopId: '509830000',
+      transferBusNo: '101',
+      transferBusLineId: '5200101000',
+      walkMinutes: 3,
+      destination: '사상',
+      destStopId: '514170000',
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/transit/bus/arrivals') && url.includes('bstopid=170990201')) {
+        return jsonResponse({ ok: true, arrivals: [{ route_no: '8', lineid: '5200008000', min1: 5, station1: 4 }] })
+      }
+      if (url.includes('/api/transit/bus/arrivals') && url.includes('bstopid=509830000')) {
+        return jsonResponse({ ok: true, arrivals: [{ route_no: '101', lineid: '5200101000', min1: 6, station1: 3 }] })
+      }
+      if (url.includes('/api/transit/bus/route') && url.includes('lineid=5200008000')) {
+        return jsonResponse({ ok: true, stops: [{ order: 1, bstopid: '170990201', name: '영도구청' }, { order: 6, bstopid: '509830000', name: '서면' }] })
+      }
+      if (url.includes('/api/transit/bus/route') && url.includes('lineid=5200101000')) {
+        return jsonResponse({ ok: true, stops: [{ order: 1, bstopid: '509830000', name: '서면' }, { order: 4, bstopid: '514170000', name: '사상' }] })
+      }
+      return jsonResponse({ ok: false, error: 'not_found' }, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const data = await fetchCommute(busRoute)
+    expect(data.mode).toBe('bus')
+    expect(data.bus.arrivals[0]).toMatchObject({ lineNo: '8', min1: 5 })
+    expect(data.transferBus?.arrivals[0]).toMatchObject({ lineNo: '101', min1: 6 })
+    expect(data.plan.transferWalkMinutes).toBe(3)
+    expect(data.plan.busStops).toBe(5)
+    expect(data.plan.arriveAt).toMatch(/^\d{2}:\d{2}$/)
+    const urls = (fetchMock.mock.calls as unknown[][]).map((c) => String(c[0]))
+    expect(urls.some((u) => u.includes('/api/transit/commute'))).toBe(false)
+  })
+})
+
+describe('검색 보조 API', () => {
+  it('fetchStopRoutes 는 도착 예정이 없는 노선(min1 null)도 남긴다', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          ok: true,
+          arrivals: [
+            { route_no: '8', lineid: '5200008000', min1: 5, station1: 4, stop_order: 13 },
+            { route_no: '101', lineid: '5200101000', min1: null, station1: null, stop_order: 13 },
+          ],
+        }),
+      ),
+    )
+    const routes = await fetchStopRoutes('170990201')
+    expect(routes).toEqual([
+      { routeNo: '8', lineId: '5200008000', min1: 5, station1: 4, stopOrder: 13 },
+      { routeNo: '101', lineId: '5200101000', min1: null, station1: null, stopOrder: 13 },
+    ])
+  })
+
+  it('fetchSubwayStations 는 역 이름·호선·역 코드를 돌려준다', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ ok: true, stations: [{ scode: '112', name: '중앙', line: '1' }] })),
+    )
+    expect(await fetchSubwayStations('중앙')).toEqual([{ scode: '112', name: '중앙', line: '1' }])
   })
 })
