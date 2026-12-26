@@ -11,8 +11,10 @@ import { TransitApiError } from '../types'
 import { createEmptyRoute, routeSummary, routeTransferMode, validateRouteDraft } from '../lib/routes'
 import { fetchBusRouteStops, fetchStopRoutes, fetchStops, fetchSubwayStations } from '../lib/api'
 import { lineMatches, minutesText, normalizeLineNo } from '../lib/time'
-import { stopsBetween } from '../lib/directPlan'
+import { estimateRideMinutes, stopsBetween } from '../lib/directPlan'
+import { reachableStops } from '../lib/routeMap'
 import { subwayLineLabel } from '../lib/normalize'
+import { RouteMap } from './RouteMap'
 
 interface RouteSheetProps {
   open: boolean
@@ -208,19 +210,32 @@ function StopSearchResults({
   search: ReturnType<typeof useStopSearch>
   onPick: (stop: StopSearchResult) => void
 }) {
+  const shown = search.results.slice(0, 8)
+  // 같은 이름 정류장이 여러 곳(반대편 포함)이면 정류소 번호로 구분하도록 알려 준다
+  const nameCounts = new Map<string, number>()
+  for (const s of shown) nameCounts.set(s.name, (nameCounts.get(s.name) ?? 0) + 1)
+  const duplicateNames = [...nameCounts.entries()].filter(([, n]) => n > 1).map(([name]) => name)
   return (
     <div className="search-results" aria-live="polite">
       {search.searching && <p className="search-msg">정류장을 찾는 중…</p>}
       {search.message && <p className="search-msg">{search.message}</p>}
-      {search.results.length > 0 && (
+      {duplicateNames.length > 0 && (
+        <p className="search-msg search-msg--warn">
+          같은 이름 정류장이 여러 곳이에요({duplicateNames.join(', ')}). 정류소 번호(예: 04072 / 04073)로 구분해 고르고, 버스를 고르면
+          방면이 표시돼요.
+        </p>
+      )}
+      {shown.length > 0 && (
         <ul className="search-list">
-          {search.results.slice(0, 8).map((s) => (
+          {shown.map((s) => (
             <li key={`${s.id}-${s.name}-${s.arsNo}`}>
-              <button type="button" className="search-item" onClick={() => onPick(s)}>
-                <strong>{s.name}</strong>
-                <span>
-                  {s.arsNo ? `정류소 ${s.arsNo}` : '정류소 번호 없음'}
-                  {s.type ? ` · ${s.type}` : ''}
+              <button type="button" className="search-item search-item--stop" onClick={() => onPick(s)}>
+                <span className="stop-ars" aria-label={`정류소 번호 ${s.arsNo || '없음'}`}>
+                  {s.arsNo || '—'}
+                </span>
+                <span className="search-item__body">
+                  <strong>{s.name}</strong>
+                  <span>{s.type ? `${s.type} 정류장` : '정류장'}</span>
                 </span>
               </button>
             </li>
@@ -312,6 +327,8 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
   const [view, setView] = useState<View>({ mode: 'list' })
   const [errors, setErrors] = useState<string[]>([])
   const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null)
+  /** 어느 노선도가 펼쳐져 있는지 — 버스 칩을 누르면 그 노선의 정류장 순서가 바로 아래에 펼쳐진다 */
+  const [openMap, setOpenMap] = useState<'origin' | 'transfer' | null>(null)
 
   const editing = open && view.mode === 'edit'
   const draft = view.mode === 'edit' ? view.draft : null
@@ -323,7 +340,7 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
 
   const originRoutes = useStopRoutes(draft?.busStopId ?? '', editing)
   const transferRoutes = useStopRoutes(draft?.transferStopId ?? '', editing && mode === 'bus')
-  const busRouteStops = useRouteStops(draft?.lineId ?? '', editing && mode !== 'subway')
+  const busRouteStops = useRouteStops(draft?.lineId ?? '', editing)
   const transferBusRouteStops = useRouteStops(draft?.transferBusLineId ?? '', editing && mode === 'bus')
   // 도착 정류장은 도착에 쓸 버스 노선 위에서 고른다 (직통: 첫 버스, 버스 환승: 두 번째 버스)
   const destStopsForSearch = mode === 'bus' ? transferBusRouteStops.stops : busRouteStops.stops
@@ -344,6 +361,7 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
     setView({ mode: 'list' })
     setErrors([])
     setArmedDeleteId(null)
+    setOpenMap(null)
     resetSearches()
   }, [open, resetSearches])
 
@@ -393,12 +411,14 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
   const startAdd = () => {
     setErrors([])
     resetSearches()
+    setOpenMap(null)
     setView({ mode: 'edit', draft: createEmptyRoute(), isNew: true })
   }
 
   const startEdit = (route: CommuteRoute) => {
     setErrors([])
     resetSearches()
+    setOpenMap(null)
     setView({ mode: 'edit', draft: { ...route }, isNew: false })
   }
 
@@ -480,6 +500,8 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
       lineId: route.lineId,
       ...(lineChanged ? EMPTY_DEST : {}),
     })
+    // 버스 칩을 누르면 그 노선의 정류장 순서(노선도)가 바로 아래에 펼쳐진다
+    setOpenMap('origin')
   }
 
   const onBusNoChange = (value: string) => {
@@ -512,6 +534,7 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
       transferBusLineId: route.lineId,
       ...(lineChanged ? EMPTY_DEST : {}),
     })
+    setOpenMap('transfer')
   }
 
   const onTransferBusNoChange = (value: string) => {
@@ -544,24 +567,59 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
     destStopSearch.reset()
   }
 
+  /**
+   * 노선도에서 정류장을 눌렀을 때 (v1.2.0).
+   * - 직통 · 환승 버스(두 번째 버스) 노선도 → 최종 도착지 자동 채움
+   * - 버스 환승의 첫 버스 노선도 → 환승 정류장
+   * - 지하철 환승의 버스 노선도 → 환승 하차 정류장
+   */
+  const handleMapPickStop = (which: 'origin' | 'transfer', stop: RouteStop) => {
+    if (!draft) return
+    if (which === 'transfer' || mode === 'none') {
+      patch({
+        destStopName: stop.name,
+        destStopId: stop.id,
+        destStopArsNo: stop.arsNo,
+        destination: stop.name,
+      })
+      destStopSearch.reset()
+      return
+    }
+    if (mode === 'subway') {
+      patch({ transferStopName: stop.name, transferStopId: stop.id, transferStopArsNo: stop.arsNo })
+      return
+    }
+    // 버스 환승 — 첫 버스 노선도에서 고른 정류장은 환승 정류장
+    const hadSecondBus = draft.transferBusLineId.trim() !== ''
+    patch({
+      transferStopName: stop.name,
+      transferStopId: stop.id,
+      transferStopArsNo: stop.arsNo,
+      transferBusLineId: '',
+      ...(hadSecondBus ? EMPTY_DEST : {}),
+    })
+    transferSearch.reset()
+    setOpenMap(null)
+  }
+
   /* ---------- 도착 정류장 검색 결과 ---------- */
 
   const destQuery = destStopSearch.query.trim()
   const destFromStopId = draft ? (mode === 'bus' ? draft.transferStopId : draft.busStopId) : ''
+  const destFromArsNo = draft ? (mode === 'bus' ? draft.transferStopArsNo : draft.arsNo) : ''
   const originOrder = draft
     ? (destStopsForSearch.find((s) => s.id === destFromStopId)?.order ?? null)
     : null
+  // 왕복 노선은 회차지 뒤가 반대 방향이다 — 지금 타는 방향(같은 구간)의 정류장만 보여 준다
+  const destReachable = destStopsForSearch.length > 0 ? reachableStops(destStopsForSearch, destFromStopId, destFromArsNo) : []
   const destRouteMatches =
     draft && destQuery.length >= 1 && destStopsForSearch.length > 0
-      ? destStopsForSearch
-          .filter((s) => {
-            // 왕복 노선은 같은 정류장이 앞뒤로 두 번 나온다 — 타고 가는 방향(승차 정류장 뒤)만 보여 준다
-            if (originOrder !== null && s.order !== null && s.order <= originOrder) return false
-            return (
+      ? destReachable
+          .filter(
+            (s) =>
               s.name.toLowerCase().includes(destQuery.toLowerCase()) ||
-              (s.arsNo !== '' && s.arsNo.includes(destQuery))
-            )
-          })
+              (s.arsNo !== '' && s.arsNo.includes(destQuery)),
+          )
           .slice(0, 8)
       : []
 
@@ -573,6 +631,38 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
     draft && draft.transferStopId && draft.destStopId
       ? stopsBetween(transferBusRouteStops.stops, draft.transferStopId, draft.destStopId)
       : null
+  const originRideEstimate = estimateRideMinutes(originStopsBetween)
+  const transferRideEstimate = estimateRideMinutes(transferStopsBetween)
+  const destStopsCount = mode === 'bus' ? transferStopsBetween : mode === 'none' ? originStopsBetween : null
+  const destRideEstimate = mode === 'bus' ? transferRideEstimate : mode === 'none' ? originRideEstimate : null
+  const destFromLabel = mode === 'bus' ? '환승 정류장에서' : '출발에서'
+
+  /** "31정거장 · 예상 약 49분" */
+  const rideText = (stopsCount: number | null, estimate: number | null): string =>
+    [stopsCount !== null ? `${stopsCount}정거장` : null, estimate !== null ? `예상 약 ${Math.round(estimate)}분` : null]
+      .filter(Boolean)
+      .join(' · ')
+
+  // 노선도 하단에 보여 줄 '방금 채운 결과' 요약
+  const originMapSummary = (() => {
+    if (!draft) return null
+    if (mode === 'none') {
+      if (!draft.destStopId || !busRouteStops.stops.some((s) => s.id === draft.destStopId)) return null
+      return `✓ 도착지로 설정: ${draft.destStopName}${draft.destStopArsNo ? ` · 정류소 ${draft.destStopArsNo}` : ''}${
+        originStopsBetween !== null ? ` · 출발에서 ${rideText(originStopsBetween, originRideEstimate)}` : ''
+      }`
+    }
+    if (!draft.transferStopId || !busRouteStops.stops.some((s) => s.id === draft.transferStopId)) return null
+    return `✓ ${mode === 'bus' ? '환승 정류장' : '환승 하차 정류장'}으로 설정: ${draft.transferStopName}`
+  })()
+
+  const transferMapSummary = (() => {
+    if (!draft || mode !== 'bus') return null
+    if (!draft.destStopId || !transferBusRouteStops.stops.some((s) => s.id === draft.destStopId)) return null
+    return `✓ 도착지로 설정: ${draft.destStopName}${draft.destStopArsNo ? ` · 정류소 ${draft.destStopArsNo}` : ''}${
+      transferStopsBetween !== null ? ` · 환승 정류장에서 ${rideText(transferStopsBetween, transferRideEstimate)}` : ''
+    }`
+  })()
 
   const modeLabel = (m: TransferMode) => (m === 'none' ? '환승 없음' : m === 'subway' ? '지하철 환승' : '버스 환승')
 
@@ -591,7 +681,7 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
             <p>
               {view.mode === 'list'
                 ? '출퇴근 루트를 탭으로 바꿔 쓸 수 있어요.'
-                : '① 출발 → ② 환승(선택) → ③ 도착 순서로 편하게 입력하세요.'}
+                : '① 출발 → ② 환승(선택) → ③ 도착 순서로 편하게 입력하세요. 버스 칩을 누르면 노선도가 펼쳐져요.'}
             </p>
           </div>
           <button type="button" className="sheet__close" onClick={onClose} aria-label="닫기">
@@ -732,6 +822,32 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                   label="이 정류장을 지나는 버스"
                   onPick={pickOriginBus}
                 />
+
+                {openMap === 'origin' && (
+                  <RouteMap
+                    routeNo={view.draft.busNo.trim() || '버스'}
+                    stops={busRouteStops.stops}
+                    loading={busRouteStops.loading && view.draft.lineId.trim() !== ''}
+                    stopId={view.draft.busStopId}
+                    arsNo={view.draft.arsNo}
+                    onPickStop={(stop) => handleMapPickStop('origin', stop)}
+                    pickedStopId={mode === 'none' ? view.draft.destStopId : undefined}
+                    pickHint={
+                      mode === 'none'
+                        ? '정류장을 누르면 도착지로 자동 입력돼요.'
+                        : mode === 'bus'
+                          ? '정류장을 누르면 이 버스에서 내려 갈아탈 환승 정류장으로 설정돼요.'
+                          : '정류장을 누르면 이 버스에서 내려 지하철로 갈아탈 환승 하차 정류장으로 설정돼요.'
+                    }
+                    summary={originMapSummary}
+                    message={
+                      view.draft.lineId.trim()
+                        ? null
+                        : '이 노선의 노선 ID를 찾지 못해 정류장 순서를 불러올 수 없어요. 버스 번호를 직접 입력했으면 도착 정류장 검색을 이용해 주세요.'
+                    }
+                    onCollapse={() => setOpenMap(null)}
+                  />
+                )}
               </section>
 
               {/* ② 환승 */}
@@ -895,6 +1011,26 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                       onPick={pickTransferBus}
                     />
 
+                    {openMap === 'transfer' && (
+                      <RouteMap
+                        routeNo={view.draft.transferBusNo.trim() || '환승 버스'}
+                        stops={transferBusRouteStops.stops}
+                        loading={transferBusRouteStops.loading && view.draft.transferBusLineId.trim() !== ''}
+                        stopId={view.draft.transferStopId}
+                        arsNo={view.draft.transferStopArsNo}
+                        onPickStop={(stop) => handleMapPickStop('transfer', stop)}
+                        pickedStopId={view.draft.destStopId}
+                        pickHint="정류장을 누르면 도착지로 자동 입력돼요."
+                        summary={transferMapSummary}
+                        message={
+                          view.draft.transferBusLineId.trim()
+                            ? null
+                            : '이 노선의 노선 ID를 찾지 못해 정류장 순서를 불러올 수 없어요. 도착 정류장 검색을 이용해 주세요.'
+                        }
+                        onCollapse={() => setOpenMap(null)}
+                      />
+                    )}
+
                     <label className="field">
                       <span className="field__label">환승 도보·대기 시간(분)</span>
                       <input
@@ -962,9 +1098,12 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
                       <p className="picked-line">
                         ✓ 도착 정류장: {view.draft.destStopName}
                         {view.draft.destStopArsNo ? ` · 정류소 ${view.draft.destStopArsNo}` : ''}
-                        {mode === 'none' && originStopsBetween !== null ? ` · 출발에서 ${originStopsBetween}정거장` : ''}
-                        {mode === 'bus' && transferStopsBetween !== null ? ` · 환승 정류장에서 ${transferStopsBetween}정거장` : ''}
+                        {destStopsCount !== null ? ` · ${destFromLabel} ${destStopsCount}정거장` : ''}
+                        {destRideEstimate !== null ? ` · 예상 약 ${Math.round(destRideEstimate)}분 (정거장×95초 어림)` : ''}
                       </p>
+                    )}
+                    {view.draft.destStopId && destStopsCount === null && destStopsLoading && (
+                      <p className="search-msg">노선 정류장 순서를 불러오면 정거장 수와 예상 시간이 채워져요.</p>
                     )}
                   </div>
                 )}

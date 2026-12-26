@@ -144,7 +144,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByTestId('last-updated')).not.toHaveTextContent('—'))
 
     // 버전 배지·광고 영역 2곳(본문 + 하단 고정)
-    expect(screen.getAllByTestId('version-badge')[0]).toHaveTextContent('v1.1.0')
+    expect(screen.getAllByTestId('version-badge')[0]).toHaveTextContent('v1.2.0')
     expect(document.querySelectorAll('.ad-slot[data-ad-variant="inline"]')).toHaveLength(1)
     expect(document.querySelectorAll('.ad-slot[data-ad-variant="anchor"]')).toHaveLength(1)
 
@@ -453,8 +453,11 @@ describe('App', () => {
     expect((within(dialog).getByPlaceholderText('5200088100') as HTMLInputElement).value).toBe('5200008000')
 
     // ③ 도착 정류장 — 이 노선 정류장에서 사상 검색 → 정거장 수 표시와 함께 선택
+    // (v1.2.0 부터는 같은 정류장이 칩 아래 노선도에도 보이므로 검색 결과 목록 안의 항목을 고른다)
     fireEvent.change(within(dialog).getByLabelText('도착 정류장 검색'), { target: { value: '사상' } })
-    const destOption = await within(dialog).findByText('서부시외버스터미널(사상역)', { selector: 'strong' })
+    const destOptions = await within(dialog).findAllByText('서부시외버스터미널(사상역)', { selector: 'strong' })
+    const destOption = destOptions.find((el) => el.closest('.search-item')) as HTMLElement
+    expect(destOption).toBeTruthy()
     expect(destOption.closest('button')).toHaveTextContent('출발에서 31정거장')
     fireEvent.click(destOption)
     expect((within(dialog).getByPlaceholderText('514170000') as HTMLInputElement).value).toBe('514170000')
@@ -512,7 +515,209 @@ describe('App', () => {
     expect((within(dialog).getByPlaceholderText('1호선') as HTMLInputElement).value).toBe('1호선')
     expect((within(dialog).getByPlaceholderText('중앙동') as HTMLInputElement).value).toBe('')
   })
+
+  /* ---------- v1.2.0 노선도 자동 채움 ---------- */
+
+  it('버스 칩을 누르면 노선도가 펼쳐지고(방면·종점 표시) 정류장을 누르면 도착지·정거장 수·예상 시간이 자동으로 채워진다', async () => {
+    mockRouteMap()
+    render(<App />)
+    await screen.findByTestId('arrival-time')
+
+    fireEvent.click(screen.getByRole('button', { name: '내 루트 관리' }))
+    const dialog = await screen.findByRole('dialog', { name: '내 루트 관리' })
+    fireEvent.click(within(dialog).getByRole('button', { name: /새 루트 추가/ }))
+
+    // ① 출발 검색 — 같은 이름 두 곳(04072/04073)은 정류소 번호 배지와 안내로 구분
+    fireEvent.change(within(dialog).getByLabelText('출발 정류장 검색'), { target: { value: '영도' } })
+    const originOptions = await within(dialog).findAllByText('영도구청', { selector: 'strong' })
+    expect(within(dialog).getByText(/같은 이름 정류장이 여러 곳이에요/)).toBeInTheDocument()
+    const opt04073 = originOptions.find((el) => el.closest('.search-item')?.textContent?.includes('04073')) as HTMLElement
+    expect(opt04073).toBeTruthy()
+    fireEvent.click(opt04073)
+
+    // 칩을 누르기 전에는 노선도가 없다
+    const chip8 = await within(dialog).findByRole('button', { name: /^8번/ })
+    expect(within(dialog).queryByTestId('route-map')).toBeNull()
+
+    // ① 버스 칩 터치 → 바로 아래 노선도 펼침 + 종점 방면 표시
+    fireEvent.click(chip8)
+    const map = await within(dialog).findByTestId('route-map')
+    expect(within(map).getByText('8번 노선도')).toBeInTheDocument()
+    expect(await within(map).findByText('코레일사상역 방면')).toBeInTheDocument()
+    expect(within(map).getByText('종점: 코레일사상역')).toBeInTheDocument()
+    expect(within(map).getByText('지금 타는 정류장 · 정류소 04073')).toBeInTheDocument()
+
+    // 이전 정류장은 접혀 있고(펼치면 보임), 반대 방향(회차지 뒤) 정류장은 노선도에 없다
+    expect(within(map).queryByText('동삼주공')).toBeNull()
+    fireEvent.click(within(map).getByRole('button', { name: /이전 정류장 1개 보기/ }))
+    expect(within(map).getByText('동삼주공')).toBeInTheDocument()
+    expect(within(map).queryByText('서부시외버스터미널.사상역')).toBeNull()
+
+    // ② 정류장 터치 → 줄과 예상 시간이 함께 보이고, ③ 도착지가 자동으로 채워진다
+    const destBtn = within(map).getByRole('button', { name: /서부시외버스터미널\(사상역\)/ })
+    expect(destBtn).toHaveTextContent('31정거장')
+    expect(destBtn).toHaveTextContent('약 49분')
+    fireEvent.click(destBtn)
+
+    expect((within(dialog).getByPlaceholderText('양산') as HTMLInputElement).value).toBe('서부시외버스터미널(사상역)')
+    expect((within(dialog).getByPlaceholderText('514170000') as HTMLInputElement).value).toBe('514170000')
+    const picked = within(dialog).getByText(/도착 정류장: 서부시외버스터미널\(사상역\)/)
+    expect(picked).toHaveTextContent('정류소 15290')
+    expect(picked).toHaveTextContent('출발에서 31정거장')
+    expect(picked).toHaveTextContent('예상 약 49분')
+    expect(within(map).getByRole('status')).toHaveTextContent('도착지로 설정')
+
+    // 접기 버튼으로 노선도를 닫고 저장하면 루트에 도착 정류장이 저장된다
+    fireEvent.click(within(map).getByRole('button', { name: '노선도 접기' }))
+    expect(within(dialog).queryByTestId('route-map')).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: '저장' }))
+
+    await waitFor(() => {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.routes) ?? '[]')
+      expect(saved).toHaveLength(2)
+      expect(saved[1]).toMatchObject({
+        busStopName: '영도구청',
+        busStopId: '170990201',
+        arsNo: '04073',
+        busNo: '8',
+        lineId: '5200008000',
+        transferMode: 'none',
+        destStopName: '서부시외버스터미널(사상역)',
+        destStopId: '514170000',
+        destStopArsNo: '15290',
+        destination: '서부시외버스터미널(사상역)',
+      })
+    })
+  })
+
+  it('버스 환승 모드에서는 첫 버스 노선도의 정류장이 환승 정류장으로, 두 번째 버스 노선도의 정류장이 도착지로 채워진다', async () => {
+    mockRouteMap()
+    render(<App />)
+    await screen.findByTestId('arrival-time')
+
+    fireEvent.click(screen.getByRole('button', { name: '내 루트 관리' }))
+    const dialog = await screen.findByRole('dialog', { name: '내 루트 관리' })
+    fireEvent.click(within(dialog).getByRole('button', { name: /새 루트 추가/ }))
+
+    fireEvent.change(within(dialog).getByLabelText('출발 정류장 검색'), { target: { value: '영도' } })
+    const originOptions = await within(dialog).findAllByText('영도구청', { selector: 'strong' })
+    const opt04073 = originOptions.find((el) => el.closest('.search-item')?.textContent?.includes('04073')) as HTMLElement
+    fireEvent.click(opt04073)
+    fireEvent.click(await within(dialog).findByRole('button', { name: /^8번/ }))
+    const map = await within(dialog).findByTestId('route-map')
+    await within(map).findByText('코레일사상역 방면')
+
+    // 환승 방식을 버스 환승으로 → 노선도 안내가 "환승 정류장"으로 바뀐다
+    fireEvent.click(within(dialog).getByRole('radio', { name: '버스 환승' }))
+    expect(within(map).getByText(/환승 정류장으로 설정돼요/)).toBeInTheDocument()
+    fireEvent.click(within(map).getByRole('button', { name: /청학주유소/ }))
+
+    expect((within(dialog).getByPlaceholderText('중앙동') as HTMLInputElement).value).toBe('청학주유소')
+    expect((within(dialog).getByPlaceholderText('510130000') as HTMLInputElement).value).toBe('171000302')
+    expect((within(dialog).getByPlaceholderText('양산') as HTMLInputElement).value).toBe('')
+    expect(within(dialog).queryByTestId('route-map')).toBeNull()
+
+    // ② 환승 정류장(청학주유소)을 지나는 버스 칩 → 41번 노선도 → 정류장 터치 → 도착지 자동 채움
+    const transferGroup = await within(dialog).findByRole('group', { name: '환승 정류장을 지나는 버스' })
+    fireEvent.click(await within(transferGroup).findByRole('button', { name: /^41번/ }))
+    const map2 = await within(dialog).findByTestId('route-map')
+    expect(within(map2).getByText('41번 노선도')).toBeInTheDocument()
+    expect(await within(map2).findByText('중앙역.부산우체국 방면')).toBeInTheDocument()
+    fireEvent.click(within(map2).getByRole('button', { name: /중앙역\.부산우체국/ }))
+
+    expect((within(dialog).getByPlaceholderText('양산') as HTMLInputElement).value).toBe('중앙역.부산우체국')
+    expect((within(dialog).getByPlaceholderText('514170000') as HTMLInputElement).value).toBe('510130001')
+    const picked = within(dialog).getByText(/도착 정류장: 중앙역\.부산우체국/)
+    expect(picked).toHaveTextContent('정류소 01712')
+    expect(picked).toHaveTextContent('환승 정류장에서 2정거장')
+    expect(picked).toHaveTextContent('예상 약 3분')
+  })
+
+  it('지하철 환승 모드에서 버스 노선도의 정류장을 누르면 환승 하차 정류장으로 채워진다', async () => {
+    mockRouteMap()
+    render(<App />)
+    await screen.findByTestId('arrival-time')
+
+    fireEvent.click(screen.getByRole('button', { name: '내 루트 관리' }))
+    const dialog = await screen.findByRole('dialog', { name: '내 루트 관리' })
+    fireEvent.click(within(dialog).getByRole('button', { name: /새 루트 추가/ }))
+
+    fireEvent.change(within(dialog).getByLabelText('출발 정류장 검색'), { target: { value: '영도' } })
+    const originOptions = await within(dialog).findAllByText('영도구청', { selector: 'strong' })
+    const opt04073 = originOptions.find((el) => el.closest('.search-item')?.textContent?.includes('04073')) as HTMLElement
+    fireEvent.click(opt04073)
+    fireEvent.click(await within(dialog).findByRole('button', { name: /^8번/ }))
+    const map = await within(dialog).findByTestId('route-map')
+    await within(map).findByText('코레일사상역 방면')
+
+    fireEvent.click(within(dialog).getByRole('radio', { name: '지하철 환승' }))
+    expect(within(map).getByText(/환승 하차 정류장으로 설정돼요/)).toBeInTheDocument()
+    fireEvent.click(within(map).getByRole('button', { name: /청학주유소/ }))
+
+    expect((within(dialog).getByPlaceholderText('중앙동') as HTMLInputElement).value).toBe('청학주유소')
+    // 지하철 환승의 최종 도착지(양산)는 건드리지 않는다
+    expect((within(dialog).getByPlaceholderText('양산') as HTMLInputElement).value).toBe('')
+    expect(within(map).getByRole('status')).toHaveTextContent('환승 하차 정류장으로 설정: 청학주유소')
+  })
 })
+
+/** v1.2.0 노선도 테스트용 — 영도구청 04073 이 회차지(코레일사상역) 앞인 8번 노선 */
+const ROUTE_8_STOPS = [
+  { order: 12, bstopid: '170990202', arsno: '04074', name: '동삼주공' },
+  { order: 13, bstopid: '170990201', arsno: '04073', name: '영도구청' },
+  { order: 14, bstopid: '171000302', arsno: '04070', name: '청학주유소' },
+  { order: 44, bstopid: '514170000', arsno: '15290', name: '서부시외버스터미널(사상역)' },
+  { order: 45, bstopid: '151450001', arsno: '15249', name: '코레일사상역', turnaround: true },
+  { order: 46, bstopid: '151450002', arsno: '15073', name: '서부시외버스터미널.사상역' },
+]
+
+function mockRouteMap() {
+  return mockTransit((url) => {
+    if (url.includes('/api/transit/commute')) return jsonResponse(commuteBody)
+    if (url.includes('/api/transit/subway/next')) return jsonResponse(nextBody)
+    if (url.includes('/api/transit/bus/stops')) {
+      return jsonResponse({
+        ok: true,
+        stops: [
+          { bstopid: '170990201', arsno: '04073', name: '영도구청', type: '일반' },
+          { bstopid: '170990101', arsno: '04072', name: '영도구청', type: '일반' },
+        ],
+      })
+    }
+    if (url.includes('/api/transit/bus/route')) {
+      if (url.includes('lineid=5200041000')) {
+        return jsonResponse({
+          ok: true,
+          stops: [
+            { order: 1, bstopid: '171000302', arsno: '04070', name: '청학주유소' },
+            { order: 2, bstopid: '510130000', arsno: '01711', name: '남포동' },
+            { order: 3, bstopid: '510130001', arsno: '01712', name: '중앙역.부산우체국' },
+          ],
+        })
+      }
+      return jsonResponse({ ok: true, stops: ROUTE_8_STOPS })
+    }
+    if (url.includes('/api/transit/bus/arrivals')) {
+      if (url.includes('bstopid=171000302')) {
+        return jsonResponse({
+          ok: true,
+          arrivals: [
+            { route_no: '41', lineid: '5200041000', min1: 4, station1: 2 },
+            { route_no: '8', lineid: '5200008000', min1: 3, station1: 2 },
+          ],
+        })
+      }
+      return jsonResponse({
+        ok: true,
+        arrivals: [
+          { route_no: '8', lineid: '5200008000', min1: 5, station1: 4, stop_order: 13 },
+          { route_no: '88-1A', lineid: '5200088100', min1: 8, station1: 5, stop_order: 5 },
+        ],
+      })
+    }
+    return jsonResponse({ ok: false, error: 'not_found' }, 404)
+  })
+}
 
 /** v1.1.0 직통 버스 루트 — 영도구청 8번 → 사상 (환승 없음) */
 const DEFAULT_DIRECT_ROUTE = {

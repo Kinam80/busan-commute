@@ -171,6 +171,10 @@ export interface RouteStop {
   id: string
   name: string
   arsNo: string
+  /** 회차지(종점) 여부 — 백엔드 bus_route_stops 의 turnaround(rpoint) */
+  turnaround?: boolean
+  /** 노선 번호 (예: 88-1) */
+  routeNo?: string
 }
 
 /** 도시철도 역 검색 결과 (/api/transit/subway/stations) */

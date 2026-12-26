@@ -317,8 +317,9 @@ export function normalizeStops(raw: unknown): StopSearchResult[] {
     const name = toText(pick(it, 'name', 'stop_name', 'nodenm', 'bstopnm', 'nodenm_ko'))
     const id = toText(pick(it, 'id', 'bstopid', 'bstopId', 'nodeid', 'node_id', 'stop_id'))
     const arsNo = toText(pick(it, 'arsNo', 'arsno', 'ars_no', 'stop_no')) ?? ''
+    const type = toText(pick(it, 'type', 'stoptype', 'stop_type'))
     if (!name) continue
-    out.push({ id: id ?? '', name, arsNo })
+    out.push(type ? { id: id ?? '', name, arsNo, type } : { id: id ?? '', name, arsNo })
   }
   return out
 }
@@ -366,6 +367,8 @@ export function normalizeRouteStops(raw: unknown): RouteStop[] {
       id,
       name,
       arsNo: toText(pick(it, 'arsno', 'arsNo', 'ars_no')) ?? '',
+      turnaround: toBool(pick(it, 'turnaround', 'rpoint', 'is_turnaround')) || undefined,
+      routeNo: toText(pick(it, 'route_no', 'routeNo', 'lineno')) ?? undefined,
     })
   }
   out.sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999))

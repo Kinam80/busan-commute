@@ -1599,3 +1599,340 @@ input:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------- v1.2.0 노선도 자동 채움 ---------- */
+
+/* 출발·환승 정류장 검색 결과 — 정류소 번호(arsno)를 앞에 크게 두어 반대편 정류장과 구분 */
+.search-item--stop {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.search-item .stop-ars {
+  flex: 0 0 auto;
+  min-width: 48px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.search-item__body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.search-item__body span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.search-msg--warn {
+  color: #fde68a;
+}
+
+/* 노선도 — 버스 칩 아래에 펼쳐지는 정류장 타임라인 */
+.route-map {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: #0a1322;
+}
+
+.route-map__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.route-map__head-main {
+  min-width: 0;
+}
+
+.route-map__title {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #e0f2fe;
+}
+
+.route-map__dir {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 5px 0 0;
+}
+
+.route-map__dir-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.35;
+  word-break: keep-all;
+}
+
+.route-map__dir-badge--end {
+  background: rgba(251, 191, 36, 0.16);
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}
+
+.route-map__terminal {
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.route-map__close {
+  flex: 0 0 auto;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(148, 163, 184, 0.1);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.route-map__hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.route-map__past {
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.2);
+  padding-bottom: 6px;
+}
+
+.route-map__past-toggle {
+  width: 100%;
+  padding: 6px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.route-map__past-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.route-map__past-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0 3px 6px;
+  font-size: 11.5px;
+  color: #94a3b8;
+  opacity: 0.72;
+}
+
+.route-map__past-order {
+  flex: 0 0 20px;
+  text-align: center;
+  font-size: 10px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.route-map__past-name {
+  min-width: 0;
+  word-break: keep-all;
+}
+
+.route-map__stops {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.route-map__item {
+  position: relative;
+}
+
+.route-map__item::before {
+  content: '';
+  position: absolute;
+  left: 11px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: rgba(56, 189, 248, 0.22);
+}
+
+.route-map__item:first-child::before {
+  top: 15px;
+}
+
+.route-map__item:last-child::before {
+  bottom: auto;
+  height: 15px;
+}
+
+.route-map__item:only-child::before {
+  display: none;
+}
+
+.route-map__order {
+  position: absolute;
+  left: 3px;
+  top: 12px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(56, 189, 248, 0.7);
+  background: #0a1322;
+  color: #7dd3fc;
+  font-size: 8px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.route-map__order--current {
+  top: 14px;
+  width: 20px;
+  height: 20px;
+  left: 2px;
+  border-color: transparent;
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  color: #04121f;
+  font-size: 8.5px;
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.18);
+}
+
+.route-map__stop,
+.route-map__current {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 8px 6px 8px 32px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #e2e8f0;
+  text-align: left;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.route-map__stop {
+  cursor: pointer;
+}
+
+.route-map__stop:hover,
+.route-map__stop:focus-visible {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.route-map__stop.is-picked {
+  background: rgba(110, 231, 183, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(110, 231, 183, 0.45);
+}
+
+.route-map__current {
+  background: rgba(56, 189, 248, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+
+.route-map__main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.route-map__name {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #e2e8f0;
+  word-break: keep-all;
+}
+
+.route-map__sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.route-map__eta {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  font-size: 11px;
+  color: #bae6fd;
+  font-variant-numeric: tabular-nums;
+}
+
+.route-map__eta strong {
+  font-weight: 800;
+}
+
+.route-map__eta small {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.route-map__badge {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #38bdf8;
+  color: #04121f;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.route-map__summary {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(110, 231, 183, 0.1);
+  border: 1px solid rgba(110, 231, 183, 0.35);
+  color: #a7f3d0;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.45;
+}

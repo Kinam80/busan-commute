@@ -274,6 +274,6 @@ describe('normalize: office-server-v2 /api/transit 실제 응답 모양', () => 
       ok: true,
       stops: [{ bstopid: '170990201', arsno: '04073', name: '영도구청', type: '일반', lat: 35.09, lon: 129.06 }],
     })
-    expect(stops).toEqual([{ id: '170990201', name: '영도구청', arsNo: '04073' }])
+    expect(stops).toEqual([{ id: '170990201', name: '영도구청', arsNo: '04073', type: '일반' }])
   })
 })
