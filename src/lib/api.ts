@@ -198,7 +198,18 @@ function emptyPlan(): CommutePlan {
 
 export async function fetchBusArrivals(route: CommuteRoute, signal?: AbortSignal): Promise<BusArrival[]> {
   const body = await requestJson('/api/transit/bus/arrivals', arrivalsParams(route), signal)
-  return filterRouteBus(normalizeBusArrivals(body), route)
+  let arrivals = filterRouteBus(normalizeBusArrivals(body), route)
+  // 노선 ID 가 다른 노선에 남아 있어(예전 화면에서 번호만 바꿈) 서버 필터가 비어 버리면
+  // 노선 번호만으로 한 번 더 찾는다.
+  if (arrivals.length === 0 && route.lineId.trim() && route.busNo.trim()) {
+    const retryBody = await requestJson(
+      '/api/transit/bus/arrivals',
+      { ...arrivalsParams(route), lineid: undefined },
+      signal,
+    )
+    arrivals = filterRouteBus(normalizeBusArrivals(retryBody), route)
+  }
+  return arrivals
 }
 
 /** 임의의 정류장에서 특정 노선의 실시간 도착 (버스 환승 두 번째 구간용) */

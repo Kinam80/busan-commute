@@ -370,9 +370,20 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
     setView({ mode: 'edit', draft: { ...route }, isNew: false })
   }
 
+  /** 저장 직전에 노선 번호와 노선 ID 가 서로 맞는지 정류장 경유 노선 목록으로 확인한다. */
+  const reconcileLineId = (routesAtStop: StopRoute[], busNo: string, currentLineId: string): string => {
+    const current = currentLineId.trim()
+    if (!busNo.trim() || routesAtStop.length === 0) return current
+    const hit = routesAtStop.find((r) => lineMatches(r.routeNo, busNo))
+    if (hit?.lineId) return hit.lineId
+    // 지금 노선 ID 가 이 정류장의 다른 노선 것이라면 지운다 (번호만 바꿔 남은 값)
+    return routesAtStop.some((r) => r.lineId === current) ? '' : current
+  }
+
   const handleSave = () => {
     if (view.mode !== 'edit') return
     const raw = view.draft
+    const modeNow = routeTransferMode(raw)
     const draftForCheck: CommuteRoute = {
       ...raw,
       walkMinutes: Number(raw.walkMinutes),
@@ -392,6 +403,8 @@ export function RouteSheet({ open, routes, activeId, onClose, onSave, onDelete, 
       ...draftForCheck,
       name: raw.name.trim() || `${raw.busStopName.trim()} ${raw.busNo.trim()} → ${raw.destination.trim()}`,
       transferMode: routeTransferMode(draftForCheck),
+      lineId: reconcileLineId(originRoutes.routes, raw.busNo, raw.lineId),
+      transferBusLineId: modeNow === 'bus' ? reconcileLineId(transferRoutes.routes, raw.transferBusNo, raw.transferBusLineId) : raw.transferBusLineId.trim(),
       busStopName: raw.busStopName.trim(),
       busNo: raw.busNo.trim(),
       subwayStationName: raw.subwayStationName.trim(),

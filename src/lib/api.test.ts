@@ -189,6 +189,32 @@ describe('fetchCommute — 직통 버스 환승 방식 분기', () => {
     expect(urls.find((u) => u.includes('/api/transit/bus/route')) ?? '').toContain('lineid=5200008000')
   })
 
+  it('노선 ID 가 다른 노선에 남아 도착정보가 비면 노선 번호만으로 한 번 더 조회한다', async () => {
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        calls.push(url)
+        if (url.includes('/api/transit/bus/arrivals') && url.includes('lineid=5200088100')) {
+          // 예전 88-1 노선 ID 가 남아 있으면 서버 필터에는 88-1A 만 와서 8번이 걸러진다
+          return jsonResponse({ ok: true, arrivals: [{ route_no: '88-1A', lineid: '5200088100', min1: 3, station1: 2 }] })
+        }
+        if (url.includes('/api/transit/bus/arrivals')) {
+          return jsonResponse({ ok: true, arrivals: [{ route_no: '8', lineid: '5200008000', min1: 5, station1: 4 }] })
+        }
+        return jsonResponse({ ok: true, stops: [] })
+      }),
+    )
+    const data = await fetchCommute({ ...DIRECT_ROUTE, lineId: '5200088100' })
+    expect(data.bus.arrivals).toHaveLength(1)
+    expect(data.bus.arrivals[0]).toMatchObject({ lineNo: '8', min1: 5 })
+    const arrivalCalls = calls.filter((u) => u.includes('/api/transit/bus/arrivals'))
+    expect(arrivalCalls).toHaveLength(2)
+    expect(arrivalCalls[0]).toContain('lineid=5200088100')
+    expect(arrivalCalls[1]).not.toContain('lineid=')
+  })
+
   it('직통에서 소요 시간을 입력했으면 정거장 수 대신 그 값을 쓴다', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
